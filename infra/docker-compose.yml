@@ -6,6 +6,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-forgebox}
       POSTGRES_USER: ${POSTGRES_USER:-forgebox}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forgebox}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-forgebox} -d ${POSTGRES_DB:-forgebox}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     ports:
       - "5432:5432"
     volumes:
@@ -24,7 +29,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://forgebox:forgebox@db:5432/forgebox}
       API_PORT: ${API_PORT:-8000}
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
 
