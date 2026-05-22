@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "ForgeBox API"
-    app_stage: str = "stage0"
+    app_stage: str = "stage2"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
     postgres_db: str = "forgebox"
@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     postgres_host: str = "db"
     postgres_port: int = 5432
     database_url: str | None = None
+    forgebox_enable_dev_join_token: bool = False
+    forgebox_dev_join_token: str | None = None
 
     @property
     def sqlalchemy_database_url(self) -> str:

@@ -1,4 +1,3 @@
 # ForgeBox Web
 
-Stage 0 frontend shell for ForgeBox.
-
+Stage 2 frontend shell for ForgeBox, including `/nodes`, `/nodes/[id]`, `/agents`, and `/agents/[id]`.

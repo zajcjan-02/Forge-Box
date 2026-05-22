@@ -41,4 +41,8 @@ class Node(Base):
         back_populates="node",
         cascade="all, delete-orphan",
     )
-
+    agents = relationship(
+        "Agent",
+        back_populates="node",
+        cascade="all, delete-orphan",
+    )

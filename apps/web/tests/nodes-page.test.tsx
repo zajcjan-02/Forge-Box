@@ -21,9 +21,29 @@ vi.mock("../lib/api", () => ({
       created_at: "2026-05-22T12:00:00Z",
       updated_at: "2026-05-22T13:00:00Z",
     },
+    {
+      id: "33333333-3333-3333-3333-333333333333",
+      name: "simulated-agent",
+      hostname: "simulated-agent",
+      role: "worker",
+      status: "online",
+      runtime: "unknown",
+      is_local: false,
+      os_name: "Linux",
+      os_version: "6.x",
+      architecture: "x86_64",
+      cpu_model: null,
+      cpu_cores: null,
+      memory_total_bytes: null,
+      last_seen_at: "2026-05-22T13:05:00Z",
+      created_at: "2026-05-22T12:05:00Z",
+      updated_at: "2026-05-22T13:05:00Z",
+    },
   ]),
   getNode: vi.fn(async () => null),
   getLatestNodeMetrics: vi.fn(async () => null),
+  getAgents: vi.fn(async () => []),
+  getAgent: vi.fn(async () => null),
   fetchSystemInfo: vi.fn(async () => null),
 }));
 
@@ -31,16 +51,20 @@ import NodesPage from "../app/nodes/page";
 
 
 describe("NodesPage", () => {
-  it("renders the local node list", async () => {
+  it("renders local and remote nodes", async () => {
     const page = await NodesPage();
 
     render(page);
 
     expect(screen.getByRole("heading", { name: "Nodes" })).toBeInTheDocument();
     expect(screen.getByText("local-control-plane")).toBeInTheDocument();
-    expect(screen.getByText("Status: online")).toBeInTheDocument();
+    expect(screen.getAllByText("Status: online")).toHaveLength(2);
     expect(screen.getByText("Role: control-plane")).toBeInTheDocument();
     expect(screen.getByText("Runtime: docker-compose")).toBeInTheDocument();
     expect(screen.getByText("Local: yes")).toBeInTheDocument();
+    expect(screen.getByText("simulated-agent")).toBeInTheDocument();
+    expect(screen.getByText("Role: worker")).toBeInTheDocument();
+    expect(screen.getByText("Runtime: unknown")).toBeInTheDocument();
+    expect(screen.getByText("Local: no")).toBeInTheDocument();
   });
 });

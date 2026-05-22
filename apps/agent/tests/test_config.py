@@ -1,0 +1,23 @@
+from pathlib import Path
+
+import pytest
+
+from forgebox_agent.config import AgentSettings
+
+
+def test_config_loads_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORGEBOX_API_URL", "http://api:8000")
+    monkeypatch.setenv("FORGEBOX_JOIN_TOKEN", "fb_join_dev_stage2_change_me")
+    monkeypatch.setenv("FORGEBOX_AGENT_NAME", "simulated-agent")
+    monkeypatch.setenv("FORGEBOX_AGENT_VERSION", "0.1.0")
+    monkeypatch.setenv("FORGEBOX_HEARTBEAT_INTERVAL_SECONDS", "15")
+    monkeypatch.setenv("FORGEBOX_AGENT_IDENTITY_PATH", "/tmp/identity.json")
+
+    settings = AgentSettings()
+
+    assert settings.forgebox_api_url == "http://api:8000"
+    assert settings.forgebox_join_token == "fb_join_dev_stage2_change_me"
+    assert settings.forgebox_agent_name == "simulated-agent"
+    assert settings.forgebox_agent_version == "0.1.0"
+    assert settings.forgebox_heartbeat_interval_seconds == 15
+    assert settings.forgebox_agent_identity_path == Path("/tmp/identity.json")

@@ -10,9 +10,10 @@ coverage/
 .env
 .env.local
 .DS_Store
-
+/plans/*
 /apps/api/.packages/
 /apps/api/.venv/
 /apps/api/forgebox_api.egg-info/
 /apps/api/pytest-*/
 /apps/api/tmp/
+/apps/agent/pytest-*/

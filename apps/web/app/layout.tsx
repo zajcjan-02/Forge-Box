@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 export const metadata: Metadata = {
   title: "ForgeBox",
-  description: "ForgeBox Stage 0 infrastructure shell",
+  description: "ForgeBox Stage 2 agent registration foundation",
 };
 
 type RootLayoutProps = {
@@ -19,4 +19,3 @@ export default function RootLayout({ children }: RootLayoutProps) {
     </html>
   );
 }
-
