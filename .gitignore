@@ -1,0 +1,13 @@
+.idea/
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+*.pyc
+.next/
+node_modules/
+coverage/
+.env
+.env.local
+.DS_Store
+
