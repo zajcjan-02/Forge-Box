@@ -4,6 +4,7 @@ from typing import Any
 import httpx
 
 from forgebox_agent.identity import AgentIdentity
+from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.system_info import AgentSystemInfo
 
 
@@ -54,6 +55,22 @@ class ForgeBoxAgentClient:
                 "agent_id": identity.agent_id,
                 "agent_token": identity.agent_token,
                 "status": status,
+            },
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def submit_metrics(
+        self,
+        identity: AgentIdentity,
+        metrics: MetricSnapshot,
+    ) -> Mapping[str, Any]:
+        response = self._http_client.post(
+            "/api/v1/agents/metrics",
+            json={
+                "agent_id": identity.agent_id,
+                "agent_token": identity.agent_token,
+                **metrics.model_dump(mode="json"),
             },
         )
         response.raise_for_status()

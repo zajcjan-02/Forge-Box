@@ -7,8 +7,10 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.agent import Agent
 from app.models.agent_join_token import AgentJoinToken
 from app.models.node import Node
+from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.schemas.agent import (
     AgentHeartbeatRequest,
+    AgentMetricSubmitRequest,
     AgentJoinTokenCreate,
     AgentRegisterRequest,
 )
@@ -198,6 +200,45 @@ def heartbeat_agent(
     db.commit()
     db.refresh(agent)
     return agent
+
+
+def submit_agent_metrics(
+    db: Session,
+    payload: AgentMetricSubmitRequest,
+) -> NodeMetricSnapshot:
+    agent = db.scalar(
+        select(Agent)
+        .options(selectinload(Agent.node))
+        .where(Agent.id == payload.agent_id)
+    )
+
+    if agent is None:
+        raise AgentNotFoundError(AGENT_NOT_FOUND_MESSAGE)
+
+    if not verify_token(payload.agent_token, agent.token_hash):
+        raise AgentAuthenticationError(INVALID_AGENT_TOKEN_MESSAGE)
+
+    now = _utc_now()
+    snapshot = NodeMetricSnapshot(
+        node_id=agent.node_id,
+        cpu_percent=payload.cpu_percent,
+        memory_total_bytes=payload.memory_total_bytes,
+        memory_used_bytes=payload.memory_used_bytes,
+        memory_percent=payload.memory_percent,
+        disk_total_bytes=payload.disk_total_bytes,
+        disk_used_bytes=payload.disk_used_bytes,
+        disk_percent=payload.disk_percent,
+        uptime_seconds=payload.uptime_seconds,
+        collected_at=payload.collected_at or now,
+    )
+    agent.status = AGENT_STATUS_ONLINE
+    agent.last_seen_at = now
+    agent.node.status = AGENT_STATUS_ONLINE
+    agent.node.last_seen_at = now
+    db.add(snapshot)
+    db.commit()
+    db.refresh(snapshot)
+    return snapshot
 
 
 def list_agents(db: Session) -> list[Agent]:

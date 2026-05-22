@@ -11,6 +11,6 @@ def test_system_info_returns_stage0_metadata() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "name": "ForgeBox API",
-        "stage": "stage2",
+        "stage": "stage3",
         "version": "0.1.0",
     }

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
+from forgebox_agent.metrics import MetricSnapshot, collect_metrics
 from forgebox_agent.system_info import AgentSystemInfo, get_system_info
 
 LOGGER = logging.getLogger("forgebox_agent")
@@ -16,13 +17,17 @@ class ForgeBoxAgentApp:
         settings: AgentSettings,
         client: ForgeBoxAgentClient,
         system_info_getter: Callable[[str], AgentSystemInfo] = get_system_info,
-        sleep_fn: Callable[[int], None] = time.sleep,
+        metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
+        sleep_fn: Callable[[int | float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self.settings = settings
         self.client = client
         self.system_info_getter = system_info_getter
+        self.metrics_getter = metrics_getter
         self.sleep_fn = sleep_fn
+        self.monotonic_fn = monotonic_fn
         self.logger = logger
 
     def ensure_identity(self) -> AgentIdentity:
@@ -42,21 +47,61 @@ class ForgeBoxAgentApp:
         self.logger.info("Registered new agent %s", identity.agent_id)
         return identity
 
+    def send_heartbeat(self, identity: AgentIdentity) -> None:
+        heartbeat = self.client.heartbeat(identity, status="online")
+        self.logger.info(
+            "Heartbeat sent for agent %s at %s",
+            identity.agent_id,
+            heartbeat.get("last_seen_at", "unknown"),
+        )
+
+    def send_metrics(self, identity: AgentIdentity) -> None:
+        metrics = self.metrics_getter(self.settings.forgebox_agent_disk_path)
+        response = self.client.submit_metrics(identity, metrics)
+        self.logger.info(
+            "Metrics sent for agent %s at %s",
+            identity.agent_id,
+            response.get("collected_at", metrics.collected_at.isoformat()),
+        )
+
+    def _seconds_until_next_run(self, last_run_at: float, interval_seconds: int) -> float:
+        elapsed = self.monotonic_fn() - last_run_at
+        return max(0.0, interval_seconds - elapsed)
+
     def run(self) -> None:
         identity: AgentIdentity | None = None
+        last_heartbeat_at: float | None = None
+        last_metrics_at: float | None = None
 
         while True:
             try:
                 if identity is None:
                     identity = self.ensure_identity()
 
-                heartbeat = self.client.heartbeat(identity, status="online")
-                self.logger.info(
-                    "Heartbeat sent for agent %s at %s",
-                    identity.agent_id,
-                    heartbeat.get("last_seen_at", "unknown"),
+                now = self.monotonic_fn()
+                if (
+                    last_heartbeat_at is None
+                    or now - last_heartbeat_at >= self.settings.forgebox_heartbeat_interval_seconds
+                ):
+                    self.send_heartbeat(identity)
+                    last_heartbeat_at = now
+
+                if (
+                    last_metrics_at is None
+                    or now - last_metrics_at >= self.settings.forgebox_metrics_interval_seconds
+                ):
+                    self.send_metrics(identity)
+                    last_metrics_at = now
+
+                heartbeat_sleep = self._seconds_until_next_run(
+                    last_heartbeat_at,
+                    self.settings.forgebox_heartbeat_interval_seconds,
                 )
-                self.sleep_fn(self.settings.forgebox_heartbeat_interval_seconds)
+                metrics_sleep = self._seconds_until_next_run(
+                    last_metrics_at,
+                    self.settings.forgebox_metrics_interval_seconds,
+                )
+                self.sleep_fn(max(1.0, min(heartbeat_sleep, metrics_sleep)))
             except Exception as exc:
                 self.logger.warning("Agent loop error: %s", exc)
                 self.sleep_fn(5)

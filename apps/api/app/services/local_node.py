@@ -14,6 +14,8 @@ LOCAL_NODE_NAME = "local-control-plane"
 LOCAL_NODE_ROLE = "control-plane"
 LOCAL_NODE_STATUS_ONLINE = "online"
 LOCAL_NODE_RUNTIME = "docker-compose"
+DEFAULT_METRICS_LIMIT = 20
+MAX_METRICS_LIMIT = 100
 
 
 def _get_cpu_cores() -> int | None:
@@ -106,3 +108,18 @@ def get_latest_node_metrics(db: Session, node_id: UUID) -> NodeMetricSnapshot | 
         .order_by(NodeMetricSnapshot.collected_at.desc(), NodeMetricSnapshot.id.desc())
     )
 
+
+def get_recent_node_metrics(
+    db: Session,
+    node_id: UUID,
+    limit: int = DEFAULT_METRICS_LIMIT,
+) -> list[NodeMetricSnapshot]:
+    capped_limit = min(limit, MAX_METRICS_LIMIT)
+    return list(
+        db.scalars(
+            select(NodeMetricSnapshot)
+            .where(NodeMetricSnapshot.node_id == node_id)
+            .order_by(NodeMetricSnapshot.collected_at.desc(), NodeMetricSnapshot.id.desc())
+            .limit(capped_limit)
+        ).all()
+    )

@@ -1,3 +1,3 @@
 # ForgeBox Web
 
-Stage 2 frontend shell for ForgeBox, including `/nodes`, `/nodes/[id]`, `/agents`, and `/agents/[id]`.
+Stage 3 frontend shell for ForgeBox, including `/nodes`, `/nodes/[id]`, `/agents`, and `/agents/[id]` with remote node metric visibility.

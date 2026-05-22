@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 export const metadata: Metadata = {
   title: "ForgeBox",
-  description: "ForgeBox Stage 2 agent registration foundation",
+  description: "ForgeBox Stage 3 agent metrics heartbeat",
 };
 
 type RootLayoutProps = {

@@ -61,6 +61,20 @@ class AgentHeartbeatResponse(BaseModel):
     last_seen_at: datetime
 
 
+class AgentMetricSubmitRequest(BaseModel):
+    agent_id: UUID
+    agent_token: str
+    cpu_percent: float
+    memory_total_bytes: int
+    memory_used_bytes: int
+    memory_percent: float
+    disk_total_bytes: int
+    disk_used_bytes: int
+    disk_percent: float
+    uptime_seconds: int | None = None
+    collected_at: datetime | None = None
+
+
 class AgentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -8,10 +8,12 @@ from app.db.session import get_db_session
 from app.schemas.agent import (
     AgentHeartbeatRequest,
     AgentHeartbeatResponse,
+    AgentMetricSubmitRequest,
     AgentRead,
     AgentRegisterRequest,
     AgentRegisterResponse,
 )
+from app.schemas.node import NodeMetricSnapshotRead
 from app.services.agents import (
     AgentAuthenticationError,
     AgentNotFoundError,
@@ -20,6 +22,7 @@ from app.services.agents import (
     heartbeat_agent,
     list_agents,
     register_agent,
+    submit_agent_metrics,
 )
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -60,6 +63,19 @@ def heartbeat_registered_agent(
         status=agent.status,
         last_seen_at=agent.last_seen_at,
     )
+
+
+@router.post("/metrics", response_model=NodeMetricSnapshotRead, status_code=status.HTTP_201_CREATED)
+def submit_registered_agent_metrics(
+    payload: AgentMetricSubmitRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> NodeMetricSnapshotRead:
+    try:
+        return submit_agent_metrics(db, payload)
+    except AgentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AgentAuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
 
 
 @router.get("", response_model=list[AgentRead])

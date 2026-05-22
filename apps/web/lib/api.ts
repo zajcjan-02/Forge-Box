@@ -96,6 +96,13 @@ export async function getLatestNodeMetrics(id: string): Promise<NodeMetricSnapsh
   return fetchFromApi<NodeMetricSnapshot>(`/api/v1/nodes/${id}/metrics/latest`);
 }
 
+export async function getRecentNodeMetrics(
+  id: string,
+  limit = 20,
+): Promise<NodeMetricSnapshot[]> {
+  return (await fetchFromApi<NodeMetricSnapshot[]>(`/api/v1/nodes/${id}/metrics?limit=${limit}`)) ?? [];
+}
+
 export async function getAgents(): Promise<AgentRecord[]> {
   return (await fetchFromApi<AgentRecord[]>("/api/v1/agents")) ?? [];
 }

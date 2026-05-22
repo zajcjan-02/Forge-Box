@@ -1,3 +1,3 @@
 # ForgeBox Agent
 
-Stage 2 adds a minimal ForgeBox agent that can register with the control plane and send heartbeats.
+Stage 3 adds a simulated ForgeBox agent that can register with the control plane, send heartbeats, and report CPU, memory, disk, and uptime metrics.

@@ -10,8 +10,8 @@ export default async function HomePage() {
     <main>
       <section>
         <h1>ForgeBox</h1>
-        <p>Stage 2 Agent Registration Foundation</p>
-        <p>ForgeBox can now accept a minimal remote agent registration and heartbeat.</p>
+        <p>Stage 3 Agent Metrics Heartbeat</p>
+        <p>ForgeBox can now accept a minimal remote agent and receive CPU, memory, disk, and uptime metrics from it.</p>
         <p>
           <Link href="/nodes">View nodes</Link>
         </p>

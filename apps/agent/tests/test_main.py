@@ -1,4 +1,5 @@
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ import pytest
 from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, save_identity
 from forgebox_agent.main import ForgeBoxAgentApp
+from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.system_info import AgentSystemInfo
 
 
@@ -24,6 +26,8 @@ def _build_settings(test_dir: Path) -> AgentSettings:
         forgebox_agent_name="simulated-agent",
         forgebox_agent_version="0.1.0",
         forgebox_heartbeat_interval_seconds=15,
+        forgebox_metrics_interval_seconds=15,
+        forgebox_agent_disk_path="/",
         forgebox_agent_identity_path=test_dir / "identity.json",
     )
 
@@ -119,6 +123,148 @@ def test_agent_retries_registration_failure_without_unhandled_crash() -> None:
     app = ForgeBoxAgentApp(
         settings=_build_settings(test_dir),
         client=StubClient(),
+        sleep_fn=fake_sleep,
+    )
+
+    try:
+        with pytest.raises(RetryStop):
+            app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert sleep_calls == [5]
+
+
+def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
+    class StopLoop(Exception):
+        pass
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.register_calls = 0
+            self.heartbeat_calls: list[AgentIdentity] = []
+            self.metrics_calls: list[tuple[AgentIdentity, MetricSnapshot]] = []
+
+        def register(
+            self,
+            join_token: str,
+            agent_name: str,
+            agent_version: str,
+            system_info: AgentSystemInfo,
+        ) -> AgentIdentity:
+            self.register_calls += 1
+            return AgentIdentity(
+                agent_id="11111111-1111-1111-1111-111111111111",
+                node_id="22222222-2222-2222-2222-222222222222",
+                agent_token="fb_agent_registered",
+            )
+
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            self.heartbeat_calls.append(identity)
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            self.metrics_calls.append((identity, metrics))
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def now(self) -> float:
+            return self.value
+
+        def sleep(self, seconds: int | float) -> None:
+            self.value += seconds
+            raise StopLoop()
+
+    test_dir = _make_test_dir("heartbeat-and-metrics")
+    client = StubClient()
+    clock = FakeClock()
+    metrics = MetricSnapshot(
+        cpu_percent=12.5,
+        memory_total_bytes=16_000,
+        memory_used_bytes=8_000,
+        memory_percent=50.0,
+        disk_total_bytes=100_000,
+        disk_used_bytes=40_000,
+        disk_percent=40.0,
+        uptime_seconds=100,
+        collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+    )
+    app = ForgeBoxAgentApp(
+        settings=_build_settings(test_dir),
+        client=client,
+        system_info_getter=lambda agent_name: AgentSystemInfo(
+            hostname=agent_name,
+            os_name="Linux",
+            os_version="6.x",
+            architecture="x86_64",
+        ),
+        metrics_getter=lambda disk_path: metrics,
+        sleep_fn=clock.sleep,
+        monotonic_fn=clock.now,
+    )
+
+    try:
+        with pytest.raises(StopLoop):
+            app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert client.register_calls == 1
+    assert len(client.heartbeat_calls) == 1
+    assert len(client.metrics_calls) == 1
+    assert client.heartbeat_calls[0].agent_id == "11111111-1111-1111-1111-111111111111"
+    assert client.metrics_calls[0][0].agent_token == "fb_agent_registered"
+    assert client.metrics_calls[0][1] == metrics
+
+
+def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> None:
+    class RetryStop(Exception):
+        pass
+
+    class StubClient:
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot) -> dict[str, str]:
+            raise httpx.ConnectError("API unavailable")
+
+    sleep_calls: list[int | float] = []
+
+    def fake_sleep(seconds: int | float) -> None:
+        sleep_calls.append(seconds)
+        raise RetryStop()
+
+    test_dir = _make_test_dir("retry-metrics")
+    settings = _build_settings(test_dir)
+    save_identity(
+        settings.forgebox_agent_identity_path,
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_existing",
+        ),
+    )
+    app = ForgeBoxAgentApp(
+        settings=settings,
+        client=StubClient(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
         sleep_fn=fake_sleep,
     )
 

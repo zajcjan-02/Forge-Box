@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,5 +15,7 @@ class AgentSettings(BaseSettings):
     forgebox_join_token: str
     forgebox_agent_name: str = "simulated-agent"
     forgebox_agent_version: str = "0.1.0"
-    forgebox_heartbeat_interval_seconds: int = 15
+    forgebox_heartbeat_interval_seconds: int = Field(default=15, ge=1)
+    forgebox_metrics_interval_seconds: int = Field(default=15, ge=1)
+    forgebox_agent_disk_path: str = "/"
     forgebox_agent_identity_path: Path = Path("/var/lib/forgebox-agent/identity.json")

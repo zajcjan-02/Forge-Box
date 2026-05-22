@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy import delete
 
 from app.core.config import get_settings
@@ -149,3 +150,106 @@ def test_get_latest_metrics_for_missing_node_returns_not_found(client: TestClien
     assert response.status_code == 404
     assert response.json()["detail"] == "Node not found."
 
+
+def test_get_recent_metrics_returns_newest_first_and_respects_limit(
+    client: TestClient,
+    db_session,
+) -> None:
+    node = ensure_local_node(db_session)
+    snapshots = [
+        NodeMetricSnapshot(
+            node_id=node.id,
+            cpu_percent=10.0,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 13, 0, tzinfo=UTC),
+        ),
+        NodeMetricSnapshot(
+            node_id=node.id,
+            cpu_percent=20.0,
+            memory_total_bytes=16_000,
+            memory_used_bytes=9_000,
+            memory_percent=56.25,
+            disk_total_bytes=100_000,
+            disk_used_bytes=41_000,
+            disk_percent=41.0,
+            uptime_seconds=200,
+            collected_at=datetime(2026, 5, 22, 13, 5, tzinfo=UTC),
+        ),
+        NodeMetricSnapshot(
+            node_id=node.id,
+            cpu_percent=30.0,
+            memory_total_bytes=16_000,
+            memory_used_bytes=10_000,
+            memory_percent=62.5,
+            disk_total_bytes=100_000,
+            disk_used_bytes=42_000,
+            disk_percent=42.0,
+            uptime_seconds=300,
+            collected_at=datetime(2026, 5, 22, 13, 10, tzinfo=UTC),
+        ),
+    ]
+    db_session.add_all(snapshots)
+    db_session.commit()
+
+    response = client.get(f"/api/v1/nodes/{node.id}/metrics?limit=2")
+
+    assert response.status_code == 200
+    assert [item["cpu_percent"] for item in response.json()] == [30.0, 20.0]
+    assert [item["collected_at"] for item in response.json()] == [
+        "2026-05-22T13:10:00Z",
+        "2026-05-22T13:05:00Z",
+    ]
+
+
+def test_get_recent_metrics_limit_is_capped_to_avoid_huge_queries(
+    client: TestClient,
+    db_session,
+) -> None:
+    node = ensure_local_node(db_session)
+    snapshots = [
+        NodeMetricSnapshot(
+            node_id=node.id,
+            cpu_percent=float(index),
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000 + index,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100 + index,
+            collected_at=datetime(2026, 5, 22, 13, 0, tzinfo=UTC),
+        )
+        for index in range(101)
+    ]
+    db_session.add_all(snapshots)
+    db_session.commit()
+
+    response = client.get(f"/api/v1/nodes/{node.id}/metrics?limit=500")
+
+    assert response.status_code == 200
+    assert len(response.json()) == 100
+
+
+def test_get_recent_metrics_for_missing_node_returns_not_found(client: TestClient) -> None:
+    response = client.get(f"/api/v1/nodes/{uuid4()}/metrics")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Node not found."
+
+
+def test_get_recent_metrics_returns_empty_list_when_node_has_no_snapshots(
+    client: TestClient,
+    db_session,
+) -> None:
+    node = ensure_local_node(db_session)
+
+    response = client.get(f"/api/v1/nodes/{node.id}/metrics")
+
+    assert response.status_code == 200
+    assert response.json() == []
