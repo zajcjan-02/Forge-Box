@@ -41,6 +41,7 @@ from app.services.deployment_rules import (
     validate_deployment_status,
 )
 from app.services.job_constants import (
+    JOB_STATUS_SUCCEEDED,
     JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
@@ -181,6 +182,33 @@ def get_deployment_events(db: Session, deployment_id: UUID) -> list[DeploymentEv
             .where(DeploymentEvent.deployment_id == deployment_id)
             .order_by(DeploymentEvent.created_at.asc(), DeploymentEvent.id.asc())
         ).all()
+    )
+
+
+def get_deployment_jobs(db: Session, deployment_id: UUID) -> list[Job]:
+    _get_deployment_or_raise(db, deployment_id)
+    return list(
+        db.scalars(
+            select(Job)
+            .options(selectinload(Job.agent), selectinload(Job.node))
+            .where(Job.deployment_id == deployment_id)
+            .order_by(Job.created_at.desc(), Job.updated_at.desc())
+        ).all()
+    )
+
+
+def get_latest_runtime_capabilities_job(db: Session, agent_id: UUID) -> Job | None:
+    agent = _get_agent_with_node(db, agent_id)
+    return db.scalar(
+        select(Job)
+        .where(
+            Job.agent_id == agent.id,
+            Job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
+            Job.status == JOB_STATUS_SUCCEEDED,
+            Job.result_json.is_not(None),
+        )
+        .order_by(Job.completed_at.desc(), Job.updated_at.desc())
+        .limit(1)
     )
 
 

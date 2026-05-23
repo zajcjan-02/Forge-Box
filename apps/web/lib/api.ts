@@ -1,23 +1,42 @@
-import { buildQueryString, fetchCollection, fetchResource, postJson, sendResource } from "./api-client";
+import {
+  buildQueryString,
+  fetchCollection,
+  fetchResource,
+  postJson,
+  requestJson,
+  sendResource,
+} from "./api-client";
 import type {
   AgentRecord,
+  DeploymentEventRecord,
+  DeploymentFilters,
+  DeploymentRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
   JobRecord,
+  LatestRuntimeCapabilitiesRecord,
   NodeMetricSnapshot,
   NodeRecord,
+  RuntimeDeploymentJobResponse,
+  RuntimeJobQueuedResponse,
   SystemInfo,
 } from "./api-types";
 
 export type {
   AgentRecord,
+  DeploymentEventRecord,
+  DeploymentFilters,
+  DeploymentRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
   JobRecord,
+  LatestRuntimeCapabilitiesRecord,
   NodeMetricSnapshot,
   NodeRecord,
+  RuntimeDeploymentJobResponse,
+  RuntimeJobQueuedResponse,
   SystemInfo,
 } from "./api-types";
 
@@ -52,6 +71,36 @@ export async function getAgent(id: string): Promise<AgentRecord | null> {
   return fetchResource<AgentRecord>(`/api/v1/agents/${id}`);
 }
 
+export async function getLatestRuntimeCapabilities(
+  agentId: string,
+): Promise<LatestRuntimeCapabilitiesRecord | null> {
+  return fetchResource<LatestRuntimeCapabilitiesRecord>(
+    `/api/v1/agents/${agentId}/runtime/latest-capabilities`,
+  );
+}
+
+export async function getDeployments(filters?: DeploymentFilters): Promise<DeploymentRecord[]> {
+  const suffix = buildQueryString({
+    agent_id: filters?.agentId,
+    node_id: filters?.nodeId,
+    status: filters?.status,
+    limit: filters?.limit,
+  });
+  return fetchCollection<DeploymentRecord>(`/api/v1/deployments${suffix}`);
+}
+
+export async function getDeployment(id: string): Promise<DeploymentRecord | null> {
+  return fetchResource<DeploymentRecord>(`/api/v1/deployments/${id}`);
+}
+
+export async function getDeploymentEvents(id: string): Promise<DeploymentEventRecord[]> {
+  return fetchCollection<DeploymentEventRecord>(`/api/v1/deployments/${id}/events`);
+}
+
+export async function getDeploymentJobs(id: string): Promise<JobListItem[]> {
+  return fetchCollection<JobListItem>(`/api/v1/deployments/${id}/jobs`);
+}
+
 export async function getJobs(filters?: JobFilters): Promise<JobListItem[]> {
   const suffix = buildQueryString({
     agent_id: filters?.agentId,
@@ -68,6 +117,45 @@ export async function getJob(id: string): Promise<JobRecord | null> {
 
 export async function getJobLogs(id: string): Promise<JobLogRecord[]> {
   return fetchCollection<JobLogRecord>(`/api/v1/jobs/${id}/logs`);
+}
+
+export async function inspectRuntime(agentId: string) {
+  return requestJson<RuntimeJobQueuedResponse>(`/api/v1/runtime/agents/${agentId}/inspect`, {
+    method: "POST",
+  });
+}
+
+export async function deploySmokeApp(agentId: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(
+    `/api/v1/runtime/agents/${agentId}/smoke-app/deploy`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export async function listSmokeDeployments(agentId: string) {
+  return requestJson<RuntimeJobQueuedResponse>(`/api/v1/runtime/agents/${agentId}/smoke-app/list`, {
+    method: "POST",
+  });
+}
+
+export async function stopSmokeApp(agentId: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(
+    `/api/v1/runtime/agents/${agentId}/smoke-app/stop`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export async function removeSmokeApp(agentId: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(
+    `/api/v1/runtime/agents/${agentId}/smoke-app/remove`,
+    {
+      method: "POST",
+    },
+  );
 }
 
 export async function createJob(

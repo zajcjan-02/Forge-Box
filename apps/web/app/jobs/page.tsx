@@ -20,6 +20,11 @@ export default async function JobsPage() {
               <p>Status: {job.status}</p>
               <p>Agent: {job.agent_name ?? job.agent_id}</p>
               <p>Node: {job.node_name ?? job.node_id}</p>
+              {job.deployment_id ? (
+                <p>
+                  Deployment: <Link href={`/deployments/${job.deployment_id}`}>{job.deployment_id}</Link>
+                </p>
+              ) : null}
               <p>Created at: {job.created_at}</p>
               <p>Completed at: {job.completed_at ?? "not completed"}</p>
             </article>

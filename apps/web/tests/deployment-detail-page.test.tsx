@@ -1,0 +1,102 @@
+import { render, screen } from "@testing-library/react";
+import { vi } from "vitest";
+
+vi.mock("../lib/api", () => ({
+  getDeployment: vi.fn(async () => ({
+    id: "deployment-1",
+    node_id: "node-1",
+    agent_id: "agent-1",
+    name: "forgebox-smoke-app",
+    runtime: "docker_compose",
+    status: "running",
+    runtime_deployment_id: "forgebox-smoke-app",
+    working_directory: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+    metadata: {
+      last_runtime_result: {
+        compose_file: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app/docker-compose.yml",
+        token_hash: "deadbeef",
+      },
+    },
+    created_at: "2026-05-23T10:00:00Z",
+    updated_at: "2026-05-23T10:05:00Z",
+    last_seen_at: "2026-05-23T10:05:00Z",
+    removed_at: null,
+  })),
+  getDeploymentEvents: vi.fn(async () => [
+    {
+      id: "event-1",
+      deployment_id: "deployment-1",
+      level: "info",
+      event_type: "runtime_reported",
+      message: "Runtime job runtime.compose.deploy_smoke_app succeeded",
+      metadata: {},
+      created_at: "2026-05-23T10:05:00Z",
+    },
+  ]),
+  getDeploymentJobs: vi.fn(async () => [
+    {
+      id: "job-1",
+      agent_id: "agent-1",
+      agent_name: "simulated-agent",
+      node_id: "node-1",
+      node_name: "simulated-node",
+      deployment_id: "deployment-1",
+      type: "runtime.compose.deploy_smoke_app",
+      status: "succeeded",
+      created_at: "2026-05-23T10:00:00Z",
+      completed_at: "2026-05-23T10:05:00Z",
+    },
+  ]),
+  getDeployments: vi.fn(async () => []),
+  getAgents: vi.fn(async () => []),
+  getAgent: vi.fn(async () => null),
+  getLatestRuntimeCapabilities: vi.fn(async () => null),
+  getJobs: vi.fn(async () => []),
+  getJob: vi.fn(async () => null),
+  getJobLogs: vi.fn(async () => []),
+  getNodes: vi.fn(async () => []),
+  getNode: vi.fn(async () => null),
+  getLatestNodeMetrics: vi.fn(async () => null),
+  getRecentNodeMetrics: vi.fn(async () => []),
+  fetchSystemInfo: vi.fn(async () => null),
+}));
+
+vi.mock("../components/runtime-action-buttons", () => ({
+  RuntimeActionButtons: ({ actions }: { actions: Array<{ label: string }> }) => (
+    <div>
+      {actions.map((action) => (
+        <button key={action.label} type="button">
+          {action.label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
+import DeploymentDetailPage from "../app/deployments/[id]/page";
+
+describe("DeploymentDetailPage", () => {
+  it("renders overview, events, linked jobs, and actions", async () => {
+    const page = await DeploymentDetailPage({
+      params: Promise.resolve({ id: "deployment-1" }),
+    });
+
+    render(page);
+
+    expect(screen.getByRole("heading", { name: "forgebox-smoke-app" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByText("Deployment ID: deployment-1")).toBeInTheDocument();
+    expect(screen.getByText("Status: running")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Runtime metadata" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Linked jobs" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "runtime.compose.deploy_smoke_app" }),
+    ).toHaveAttribute("href", "/jobs/job-1");
+    expect(screen.getByRole("heading", { name: "Events" })).toBeInTheDocument();
+    expect(screen.getByText("Event type: runtime_reported")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Actions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove smoke app" })).toBeInTheDocument();
+    expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
+  });
+});

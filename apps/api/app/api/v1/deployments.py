@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
 from app.schemas.deployment import DeploymentEventRead, DeploymentRead
+from app.schemas.job import JobListItem
 from app.services.deployments import (
     DEFAULT_DEPLOYMENTS_LIMIT,
     get_deployment,
     get_deployment_events,
+    get_deployment_jobs,
     list_deployments,
 )
 
@@ -55,5 +57,16 @@ def get_deployment_events_endpoint(
 ) -> list[DeploymentEventRead]:
     try:
         return get_deployment_events(db, deployment_id)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.get("/{deployment_id}/jobs", response_model=list[JobListItem])
+def get_deployment_jobs_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> list[JobListItem]:
+    try:
+        return get_deployment_jobs(db, deployment_id)
     except Exception as exc:
         raise_job_api_error(exc)

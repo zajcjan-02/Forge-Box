@@ -1,17 +1,13 @@
 import Link from "next/link";
 
 import { getJob, getJobLogs } from "../../../lib/api";
+import { formatJsonForDisplay, sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type JobDetailPageProps = {
   params: Promise<{
     id: string;
   }>;
 };
-
-
-function formatJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
-}
 
 
 export default async function JobDetailPage({ params }: JobDetailPageProps) {
@@ -48,14 +44,22 @@ export default async function JobDetailPage({ params }: JobDetailPageProps) {
         <p>
           Node: <Link href={`/nodes/${job.node_id}`}>{job.node_name ?? job.node_id}</Link>
         </p>
+        {job.deployment_id ? (
+          <p>
+            Deployment: <Link href={`/deployments/${job.deployment_id}`}>{job.deployment_id}</Link>
+          </p>
+        ) : null}
         <p>Created at: {job.created_at}</p>
+        <p>Updated at: {job.updated_at}</p>
+        <p>Dispatched at: {job.dispatched_at ?? "not dispatched"}</p>
         <p>Started at: {job.started_at ?? "not started"}</p>
         <p>Completed at: {job.completed_at ?? "not completed"}</p>
-        <p>Error: {job.error_message ?? "none"}</p>
+        <p>Cancelled at: {job.cancelled_at ?? "not cancelled"}</p>
+        <p>Error: {job.error_message ? sanitizeTextForDisplay(job.error_message) : "none"}</p>
         <h2>Payload</h2>
-        <pre>{formatJson(job.payload)}</pre>
+        <pre>{formatJsonForDisplay(job.payload)}</pre>
         <h2>Result</h2>
-        <pre>{job.result ? formatJson(job.result) : "null"}</pre>
+        <pre>{job.result ? formatJsonForDisplay(job.result) : "null"}</pre>
         <h2>Logs</h2>
         {logs.length === 0 ? (
           <p>No logs recorded.</p>
@@ -64,7 +68,7 @@ export default async function JobDetailPage({ params }: JobDetailPageProps) {
             <article key={log.id}>
               <p>{log.created_at}</p>
               <p>{log.level}</p>
-              <p>{log.message}</p>
+              <p>{sanitizeTextForDisplay(log.message)}</p>
             </article>
           ))
         )}

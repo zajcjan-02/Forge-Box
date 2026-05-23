@@ -26,5 +26,9 @@ describe("HomePage", () => {
     expect(screen.getByRole("link", { name: "View nodes" })).toHaveAttribute("href", "/nodes");
     expect(screen.getByRole("link", { name: "View agents" })).toHaveAttribute("href", "/agents");
     expect(screen.getByRole("link", { name: "View jobs" })).toHaveAttribute("href", "/jobs");
+    expect(screen.getByRole("link", { name: "View deployments" })).toHaveAttribute(
+      "href",
+      "/deployments",
+    );
   });
 });

@@ -56,6 +56,7 @@ export type JobListItem = {
   agent_name: string | null;
   node_id: string;
   node_name: string | null;
+  deployment_id: string | null;
   type: string;
   status: string;
   created_at: string;
@@ -68,6 +69,7 @@ export type JobRecord = {
   agent_name: string | null;
   node_id: string;
   node_name: string | null;
+  deployment_id: string | null;
   type: string;
   status: string;
   payload: Record<string, unknown>;
@@ -94,4 +96,61 @@ export type JobFilters = {
   nodeId?: string;
   status?: string;
   limit?: number;
+};
+
+export type DeploymentRecord = {
+  id: string;
+  node_id: string;
+  agent_id: string;
+  name: string;
+  runtime: string;
+  status: string;
+  runtime_deployment_id: string | null;
+  working_directory: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  last_seen_at: string | null;
+  removed_at: string | null;
+};
+
+export type DeploymentEventRecord = {
+  id: string;
+  deployment_id: string;
+  level: string;
+  event_type: string;
+  message: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+export type DeploymentFilters = {
+  agentId?: string;
+  nodeId?: string;
+  status?: string;
+  limit?: number;
+};
+
+export type RuntimeCapabilitiesRecord = {
+  docker_available: boolean;
+  docker_version: string | null;
+  compose_available: boolean;
+  compose_version: string | null;
+  runtime: string;
+  can_manage_forgebox_deployments: boolean;
+};
+
+export type LatestRuntimeCapabilitiesRecord = {
+  job_id: string;
+  completed_at: string;
+  capabilities: RuntimeCapabilitiesRecord;
+};
+
+export type RuntimeJobQueuedResponse = {
+  job: JobRecord;
+};
+
+export type RuntimeDeploymentJobResponse = {
+  deployment: DeploymentRecord;
+  job: JobRecord;
 };

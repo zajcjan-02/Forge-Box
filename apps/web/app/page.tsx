@@ -21,6 +21,9 @@ export default async function HomePage() {
         <p>
           <Link href="/jobs">View jobs</Link>
         </p>
+        <p>
+          <Link href="/deployments">View deployments</Link>
+        </p>
         <BackendStatus systemInfo={systemInfo} />
       </section>
     </main>

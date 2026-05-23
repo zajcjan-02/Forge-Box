@@ -9,10 +9,15 @@ vi.mock("../lib/api", () => ({
     agent_name: "simulated-agent",
     node_id: "22222222-2222-2222-2222-222222222222",
     node_name: "simulated-agent-node",
-    type: "agent.self_check",
+    deployment_id: "deployment-1",
+    type: "runtime.capabilities.inspect",
     status: "failed",
-    payload: {},
-    result: null,
+    payload: { requested_by: "web", token_hash: "deadbeef" },
+    result: {
+      docker_available: true,
+      docker_version: "26.1.4",
+      agent_token: "fb_agent_registered",
+    },
     error_message: "metrics collector unavailable",
     created_at: "2026-05-23T12:00:00Z",
     updated_at: "2026-05-23T12:00:02Z",
@@ -67,12 +72,17 @@ describe("JobDetailPage", () => {
       "href",
       "/nodes/22222222-2222-2222-2222-222222222222",
     );
+    expect(screen.getByRole("link", { name: "deployment-1" })).toHaveAttribute(
+      "href",
+      "/deployments/deployment-1",
+    );
     expect(screen.getByText("Payload")).toBeInTheDocument();
     expect(screen.getByText("Result")).toBeInTheDocument();
     expect(screen.getByText("Error: metrics collector unavailable")).toBeInTheDocument();
     expect(screen.getByText("Logs")).toBeInTheDocument();
     expect(screen.getByText("Job queued")).toBeInTheDocument();
     expect(screen.getByText("metrics collector unavailable")).toBeInTheDocument();
+    expect(screen.getAllByText(/redacted-key/i).length).toBeGreaterThan(0);
     expect(screen.queryByText("fb_agent_registered")).not.toBeInTheDocument();
     expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
   });

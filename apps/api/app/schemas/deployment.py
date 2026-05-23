@@ -35,6 +35,12 @@ class RuntimeCapabilitiesRead(BaseModel):
     can_manage_forgebox_deployments: bool
 
 
+class LatestRuntimeCapabilitiesRead(BaseModel):
+    job_id: UUID
+    completed_at: datetime
+    capabilities: RuntimeCapabilitiesRead
+
+
 class DeploymentRecordSkeleton(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

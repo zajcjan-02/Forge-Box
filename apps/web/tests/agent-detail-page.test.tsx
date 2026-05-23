@@ -15,10 +15,51 @@ vi.mock("../lib/api", () => ({
     created_at: "2026-05-22T19:00:00Z",
     updated_at: "2026-05-22T19:10:00Z",
   })),
+  getDeployments: vi.fn(async () => [
+    {
+      id: "deployment-1",
+      node_id: "22222222-2222-2222-2222-222222222222",
+      agent_id: "11111111-1111-1111-1111-111111111111",
+      name: "forgebox-smoke-app",
+      runtime: "docker_compose",
+      status: "running",
+      runtime_deployment_id: "forgebox-smoke-app",
+      working_directory: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+      metadata: {},
+      created_at: "2026-05-23T10:00:00Z",
+      updated_at: "2026-05-23T10:05:00Z",
+      last_seen_at: "2026-05-23T10:05:00Z",
+      removed_at: null,
+    },
+  ]),
+  getLatestRuntimeCapabilities: vi.fn(async () => ({
+    job_id: "job-1",
+    completed_at: "2026-05-23T10:01:00Z",
+    capabilities: {
+      docker_available: true,
+      docker_version: "26.1.4",
+      compose_available: true,
+      compose_version: "2.29.1",
+      runtime: "docker_compose",
+      can_manage_forgebox_deployments: true,
+    },
+  })),
   getNodes: vi.fn(async () => []),
   getNode: vi.fn(async () => null),
   getLatestNodeMetrics: vi.fn(async () => null),
   fetchSystemInfo: vi.fn(async () => null),
+}));
+
+vi.mock("../components/runtime-action-buttons", () => ({
+  RuntimeActionButtons: ({ actions }: { actions: Array<{ label: string }> }) => (
+    <div>
+      {actions.map((action) => (
+        <button key={action.label} type="button">
+          {action.label}
+        </button>
+      ))}
+    </div>
+  ),
 }));
 
 import AgentDetailPage from "../app/agents/[id]/page";
@@ -47,6 +88,19 @@ describe("AgentDetailPage", () => {
     ).toHaveAttribute("href", "/nodes/22222222-2222-2222-2222-222222222222");
     expect(screen.getByText("Registered at: 2026-05-22T19:00:00Z")).toBeInTheDocument();
     expect(screen.getByText("Last seen: 2026-05-22T19:10:00Z")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Runtime" })).toBeInTheDocument();
+    expect(screen.getByText("Docker available: true")).toBeInTheDocument();
+    expect(screen.getByText("Docker version: 26.1.4")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inspect runtime capabilities" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Smoke App Actions" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deploy smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "List smoke deployments" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "forgebox-smoke-app" })).toHaveAttribute(
+      "href",
+      "/deployments/deployment-1",
+    );
     expect(screen.queryByText("fb_agent_registered")).not.toBeInTheDocument();
     expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
   });

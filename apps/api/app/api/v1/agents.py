@@ -2,8 +2,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
 from app.schemas.agent import (
     AgentHeartbeatRequest,
@@ -13,6 +15,7 @@ from app.schemas.agent import (
     AgentRegisterRequest,
     AgentRegisterResponse,
 )
+from app.schemas.deployment import LatestRuntimeCapabilitiesRead, RuntimeCapabilitiesRead
 from app.schemas.node import NodeMetricSnapshotRead
 from app.services.agents import (
     AgentAuthenticationError,
@@ -24,6 +27,8 @@ from app.services.agents import (
     register_agent,
     submit_agent_metrics,
 )
+from app.services.deployment_rules import sanitize_deployment_metadata
+from app.services.deployments import get_latest_runtime_capabilities_job
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -96,3 +101,30 @@ def get_agent_by_id(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found.")
 
     return agent
+
+
+@router.get("/{agent_id}/runtime/latest-capabilities", response_model=LatestRuntimeCapabilitiesRead | None)
+def get_latest_runtime_capabilities(
+    agent_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> LatestRuntimeCapabilitiesRead | None:
+    try:
+        job = get_latest_runtime_capabilities_job(db, agent_id)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+    if job is None or not isinstance(job.result_json, dict) or job.completed_at is None:
+        return None
+
+    try:
+        capabilities = RuntimeCapabilitiesRead.model_validate(
+            sanitize_deployment_metadata(job.result_json)
+        )
+    except ValidationError:
+        return None
+
+    return LatestRuntimeCapabilitiesRead(
+        job_id=job.id,
+        completed_at=job.completed_at,
+        capabilities=capabilities,
+    )
