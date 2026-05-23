@@ -151,3 +151,7 @@ docs/     Stage documentation
 - The simulated agent sends heartbeats, CPU/memory/disk/uptime metrics, and polls for safe allowlisted jobs.
 - The web app uses `API_INTERNAL_URL` for server-side container-to-container API access.
 - Stage-specific notes live in `docs/stage0.md`, `docs/stage1.md`, `docs/stage2.md`, `docs/stage3.md`, and `docs/stage4.md`.
+
+## Disclaimer: 
+- This repository contains ai generated code (Codex 5.4)
+- Security tests were not yet performed

@@ -1,4 +1,3 @@
-import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -9,85 +8,33 @@ from sqlalchemy.orm import Session, selectinload
 from app.models.agent import Agent
 from app.models.job import Job
 from app.models.job_log import JobLog
-from app.services.agents import AgentAuthenticationError, AgentNotFoundError, authenticate_agent
-
-JOB_STATUS_QUEUED = "queued"
-JOB_STATUS_DISPATCHED = "dispatched"
-JOB_STATUS_RUNNING = "running"
-JOB_STATUS_SUCCEEDED = "succeeded"
-JOB_STATUS_FAILED = "failed"
-JOB_STATUS_CANCELLED = "cancelled"
-JOB_STATUS_REJECTED = "rejected"
-
-JOB_TYPE_AGENT_PING = "agent.ping"
-JOB_TYPE_AGENT_COLLECT_METRICS_ONCE = "agent.collect_metrics_once"
-JOB_TYPE_AGENT_SELF_CHECK = "agent.self_check"
-
-ALLOWED_JOB_TYPES = {
-    JOB_TYPE_AGENT_PING,
-    JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
-    JOB_TYPE_AGENT_SELF_CHECK,
-}
-ALLOWED_JOB_LOG_LEVELS = {"debug", "info", "warning", "error"}
-DEFAULT_JOBS_LIMIT = 50
-MAX_JOBS_LIMIT = 200
-MAX_JOB_LOG_MESSAGE_LENGTH = 2000
-TERMINAL_JOB_STATUSES = {
-    JOB_STATUS_SUCCEEDED,
-    JOB_STATUS_FAILED,
+from app.services.agents import AgentNotFoundError, authenticate_agent
+from app.services.job_constants import (
+    DEFAULT_JOBS_LIMIT,
     JOB_STATUS_CANCELLED,
+    JOB_STATUS_DISPATCHED,
+    JOB_STATUS_FAILED,
+    JOB_STATUS_QUEUED,
     JOB_STATUS_REJECTED,
-}
-TOKEN_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
-
-
-class JobValidationError(Exception):
-    pass
-
-
-class JobNotFoundError(Exception):
-    pass
-
-
-class JobConflictError(Exception):
-    pass
-
-
-class JobAccessError(Exception):
-    pass
+    JOB_STATUS_RUNNING,
+    JOB_STATUS_SUCCEEDED,
+    JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
+    JOB_TYPE_AGENT_PING,
+    JOB_TYPE_AGENT_SELF_CHECK,
+    TERMINAL_JOB_STATUSES,
+)
+from app.services.job_exceptions import JobAccessError, JobConflictError, JobNotFoundError, JobValidationError
+from app.services.job_rules import (
+    normalize_jobs_limit,
+    sanitize_job_text,
+    validate_job_log_level,
+    validate_job_payload,
+    validate_job_type,
+)
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
-
-
-def _normalize_limit(limit: int) -> int:
-    return min(max(1, limit), MAX_JOBS_LIMIT)
-
-
-def _sanitize_text(value: str, *, max_length: int = MAX_JOB_LOG_MESSAGE_LENGTH) -> str:
-    sanitized = TOKEN_PATTERN.sub("[redacted-token]", value.strip())
-    if len(sanitized) <= max_length:
-        return sanitized
-    return sanitized[:max_length].rstrip()
-
-
-def _validate_job_type(job_type: str) -> None:
-    if job_type not in ALLOWED_JOB_TYPES:
-        raise JobValidationError("Unsupported job type.")
-
-
-def _validate_payload(job_type: str, payload: dict[str, Any]) -> None:
-    if not isinstance(payload, dict):
-        raise JobValidationError("Job payload must be a JSON object.")
-
-    if payload:
-        raise JobValidationError(f"{job_type} does not accept payload fields in Stage 4.")
-
-
-def _validate_log_level(level: str) -> None:
-    if level not in ALLOWED_JOB_LOG_LEVELS:
-        raise JobValidationError("Unsupported job log level.")
 
 
 def _base_job_query():
@@ -119,11 +66,60 @@ def _create_log_entry(
     log = JobLog(
         job_id=job_id,
         level=level,
-        message=_sanitize_text(message),
+        message=sanitize_job_text(message),
         created_at=created_at or _utc_now(),
     )
     db.add(log)
     return log
+
+
+def _get_agent_with_node(db: Session, agent_id: UUID) -> Agent:
+    agent = db.scalar(
+        select(Agent)
+        .options(selectinload(Agent.node))
+        .where(Agent.id == agent_id)
+    )
+    if agent is None:
+        raise AgentNotFoundError("Agent not found.")
+    return agent
+
+
+def _get_authenticated_job(
+    db: Session,
+    *,
+    agent_id: UUID,
+    agent_token: str,
+    job_id: UUID,
+) -> Job:
+    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
+    return _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+
+
+def _mark_job_started_if_needed(job: Job, now: datetime) -> None:
+    if job.started_at is None:
+        job.started_at = now
+
+
+def _complete_terminal_job(
+    db: Session,
+    *,
+    job: Job,
+    status: str,
+    message_level: str,
+    message: str,
+    error_message: str | None = None,
+    result: dict[str, Any] | None = None,
+) -> Job:
+    now = _utc_now()
+    _mark_job_started_if_needed(job, now)
+    job.status = status
+    job.result_json = result
+    job.error_message = error_message
+    job.completed_at = now
+    job.updated_at = now
+    _create_log_entry(db, job_id=job.id, level=message_level, message=message, created_at=now)
+    db.commit()
+    return _get_job_or_raise(db, job.id)
 
 
 def create_job(
@@ -134,16 +130,10 @@ def create_job(
     payload: dict[str, Any],
     created_by: str | None = None,
 ) -> Job:
-    _validate_job_type(job_type)
-    _validate_payload(job_type, payload)
+    validate_job_type(job_type)
+    validate_job_payload(job_type, payload)
 
-    agent = db.scalar(
-        select(Agent)
-        .options(selectinload(Agent.node))
-        .where(Agent.id == agent_id)
-    )
-    if agent is None:
-        raise AgentNotFoundError("Agent not found.")
+    agent = _get_agent_with_node(db, agent_id)
 
     now = _utc_now()
     job = Job(
@@ -182,7 +172,7 @@ def list_jobs(
     if status is not None:
         query = query.where(Job.status == status)
 
-    query = query.order_by(Job.created_at.desc(), Job.updated_at.desc()).limit(_normalize_limit(limit))
+    query = query.order_by(Job.created_at.desc(), Job.updated_at.desc()).limit(normalize_jobs_limit(limit))
     return list(db.scalars(query).all())
 
 
@@ -253,8 +243,7 @@ def mark_job_started(
     agent_token: str,
     job_id: UUID,
 ) -> Job:
-    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
-    job = _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+    job = _get_authenticated_job(db, agent_id=agent_id, agent_token=agent_token, job_id=job_id)
     if job.status != JOB_STATUS_DISPATCHED:
         raise JobConflictError("Job can only be started from dispatched status.")
 
@@ -276,9 +265,8 @@ def append_job_log(
     level: str,
     message: str,
 ) -> JobLog:
-    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
-    _validate_log_level(level)
-    job = _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+    validate_job_log_level(level)
+    job = _get_authenticated_job(db, agent_id=agent_id, agent_token=agent_token, job_id=job_id)
     if job.status in TERMINAL_JOB_STATUSES:
         raise JobConflictError("Cannot append logs to a completed job.")
 
@@ -296,22 +284,19 @@ def complete_job(
     job_id: UUID,
     result: dict[str, Any],
 ) -> Job:
-    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
-    job = _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+    job = _get_authenticated_job(db, agent_id=agent_id, agent_token=agent_token, job_id=job_id)
     if job.status not in {JOB_STATUS_DISPATCHED, JOB_STATUS_RUNNING}:
         raise JobConflictError("Job can only be completed from dispatched or running status.")
 
-    now = _utc_now()
-    if job.started_at is None:
-        job.started_at = now
-    job.status = JOB_STATUS_SUCCEEDED
-    job.result_json = result
-    job.error_message = None
-    job.completed_at = now
-    job.updated_at = now
-    _create_log_entry(db, job_id=job.id, level="info", message="Job succeeded", created_at=now)
-    db.commit()
-    return _get_job_or_raise(db, job.id)
+    return _complete_terminal_job(
+        db,
+        job=job,
+        status=JOB_STATUS_SUCCEEDED,
+        message_level="info",
+        message="Job succeeded",
+        error_message=None,
+        result=result,
+    )
 
 
 def fail_job(
@@ -322,22 +307,20 @@ def fail_job(
     job_id: UUID,
     error_message: str,
 ) -> Job:
-    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
-    job = _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+    job = _get_authenticated_job(db, agent_id=agent_id, agent_token=agent_token, job_id=job_id)
     if job.status not in {JOB_STATUS_DISPATCHED, JOB_STATUS_RUNNING}:
         raise JobConflictError("Job can only fail from dispatched or running status.")
 
-    now = _utc_now()
-    if job.started_at is None:
-        job.started_at = now
-    sanitized_error = _sanitize_text(error_message)
-    job.status = JOB_STATUS_FAILED
-    job.error_message = sanitized_error
-    job.completed_at = now
-    job.updated_at = now
-    _create_log_entry(db, job_id=job.id, level="error", message=sanitized_error, created_at=now)
-    db.commit()
-    return _get_job_or_raise(db, job.id)
+    sanitized_error = sanitize_job_text(error_message)
+    return _complete_terminal_job(
+        db,
+        job=job,
+        status=JOB_STATUS_FAILED,
+        message_level="error",
+        message=sanitized_error,
+        error_message=sanitized_error,
+        result=job.result_json,
+    )
 
 
 def reject_job(
@@ -348,17 +331,17 @@ def reject_job(
     job_id: UUID,
     reason: str,
 ) -> Job:
-    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
-    job = _get_job_for_agent(db, job_id=job_id, agent_id=agent_id)
+    job = _get_authenticated_job(db, agent_id=agent_id, agent_token=agent_token, job_id=job_id)
     if job.status not in {JOB_STATUS_QUEUED, JOB_STATUS_DISPATCHED, JOB_STATUS_RUNNING}:
         raise JobConflictError("Job cannot be rejected from its current status.")
 
-    now = _utc_now()
-    sanitized_reason = _sanitize_text(reason)
-    job.status = JOB_STATUS_REJECTED
-    job.error_message = sanitized_reason
-    job.completed_at = now
-    job.updated_at = now
-    _create_log_entry(db, job_id=job.id, level="warning", message=sanitized_reason, created_at=now)
-    db.commit()
-    return _get_job_or_raise(db, job.id)
+    sanitized_reason = sanitize_job_text(reason)
+    return _complete_terminal_job(
+        db,
+        job=job,
+        status=JOB_STATUS_REJECTED,
+        message_level="warning",
+        message=sanitized_reason,
+        error_message=sanitized_reason,
+        result=job.result_json,
+    )

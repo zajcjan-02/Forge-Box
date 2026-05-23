@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
 from app.schemas.job import (
     AgentAuthRequest,
@@ -15,12 +16,7 @@ from app.schemas.job import (
     JobLogRead,
     JobRead,
 )
-from app.services.agents import AgentAuthenticationError, AgentNotFoundError
 from app.services.jobs import (
-    JobAccessError,
-    JobConflictError,
-    JobNotFoundError,
-    JobValidationError,
     append_job_log,
     complete_job,
     fail_job,
@@ -30,22 +26,6 @@ from app.services.jobs import (
 )
 
 router = APIRouter(prefix="/agents/jobs", tags=["agent-jobs"])
-
-
-def _raise_agent_job_http_error(exc: Exception) -> None:
-    if isinstance(exc, AgentNotFoundError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    if isinstance(exc, AgentAuthenticationError):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    if isinstance(exc, JobNotFoundError):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    if isinstance(exc, JobAccessError):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    if isinstance(exc, JobConflictError):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if isinstance(exc, JobValidationError):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    raise exc
 
 
 @router.post("/poll", response_model=AgentJobPollResponse)
@@ -60,7 +40,7 @@ def poll_next_job_endpoint(
             agent_token=payload.agent_token,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)
 
     if job is None:
         return AgentJobPollResponse(job=None)
@@ -88,7 +68,7 @@ def mark_job_started_endpoint(
             job_id=job_id,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)
 
 
 @router.post("/{job_id}/log", response_model=JobLogRead, status_code=status.HTTP_201_CREATED)
@@ -107,7 +87,7 @@ def append_job_log_endpoint(
             message=payload.message,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)
 
 
 @router.post("/{job_id}/complete", response_model=JobRead)
@@ -125,7 +105,7 @@ def complete_job_endpoint(
             result=payload.result,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)
 
 
 @router.post("/{job_id}/fail", response_model=JobRead)
@@ -143,7 +123,7 @@ def fail_job_endpoint(
             error_message=payload.error_message,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)
 
 
 @router.post("/{job_id}/reject", response_model=JobRead)
@@ -161,4 +141,4 @@ def reject_job_endpoint(
             reason=payload.reason,
         )
     except Exception as exc:
-        _raise_agent_job_http_error(exc)
+        raise_job_api_error(exc)

@@ -19,6 +19,24 @@ class ForgeBoxAgentClient:
         self._owns_client = http_client is None
         self._http_client = http_client or httpx.Client(base_url=self.api_url, timeout=10.0)
 
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Mapping[str, Any] | None = None,
+    ) -> Mapping[str, Any]:
+        response = self._http_client.request(method, path, json=json)
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
+    def _agent_auth_payload(identity: AgentIdentity) -> dict[str, str]:
+        return {
+            "agent_id": identity.agent_id,
+            "agent_token": identity.agent_token,
+        }
+
     def register(
         self,
         join_token: str,
@@ -26,7 +44,8 @@ class ForgeBoxAgentClient:
         agent_version: str,
         system_info: AgentSystemInfo,
     ) -> AgentIdentity:
-        response = self._http_client.post(
+        payload = self._request_json(
+            "POST",
             "/api/v1/agents/register",
             json={
                 "join_token": join_token,
@@ -37,8 +56,6 @@ class ForgeBoxAgentClient:
                 "agent_version": agent_version,
             },
         )
-        response.raise_for_status()
-        payload = response.json()
         return AgentIdentity(
             agent_id=payload["agent_id"],
             node_id=payload["node_id"],
@@ -50,48 +67,38 @@ class ForgeBoxAgentClient:
         identity: AgentIdentity,
         status: str = "online",
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             "/api/v1/agents/heartbeat",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 "status": status,
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def submit_metrics(
         self,
         identity: AgentIdentity,
         metrics: MetricSnapshot,
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             "/api/v1/agents/metrics",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 **metrics.model_dump(mode="json"),
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def get_system_info(self) -> Mapping[str, Any]:
-        response = self._http_client.get("/api/v1/system/info")
-        response.raise_for_status()
-        return response.json()
+        return self._request_json("GET", "/api/v1/system/info")
 
     def poll_job(self, identity: AgentIdentity) -> AgentJob | None:
-        response = self._http_client.post(
+        payload = self._request_json(
+            "POST",
             "/api/v1/agents/jobs/poll",
-            json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
-            },
+            json=self._agent_auth_payload(identity),
         )
-        response.raise_for_status()
-        payload = response.json()
         if payload["job"] is None:
             return None
         return AgentJob.model_validate(payload["job"])
@@ -101,15 +108,11 @@ class ForgeBoxAgentClient:
         identity: AgentIdentity,
         job_id: str,
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             f"/api/v1/agents/jobs/{job_id}/start",
-            json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
-            },
+            json=self._agent_auth_payload(identity),
         )
-        response.raise_for_status()
-        return response.json()
 
     def append_job_log(
         self,
@@ -118,17 +121,15 @@ class ForgeBoxAgentClient:
         level: str,
         message: str,
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             f"/api/v1/agents/jobs/{job_id}/log",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 "level": level,
                 "message": message,
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def complete_job(
         self,
@@ -136,16 +137,14 @@ class ForgeBoxAgentClient:
         job_id: str,
         result: dict[str, Any],
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             f"/api/v1/agents/jobs/{job_id}/complete",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 "result": result,
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def fail_job(
         self,
@@ -153,16 +152,14 @@ class ForgeBoxAgentClient:
         job_id: str,
         error_message: str,
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             f"/api/v1/agents/jobs/{job_id}/fail",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 "error_message": error_message,
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def reject_job(
         self,
@@ -170,16 +167,14 @@ class ForgeBoxAgentClient:
         job_id: str,
         reason: str,
     ) -> Mapping[str, Any]:
-        response = self._http_client.post(
+        return self._request_json(
+            "POST",
             f"/api/v1/agents/jobs/{job_id}/reject",
             json={
-                "agent_id": identity.agent_id,
-                "agent_token": identity.agent_token,
+                **self._agent_auth_payload(identity),
                 "reason": reason,
             },
         )
-        response.raise_for_status()
-        return response.json()
 
     def close(self) -> None:
         if self._owns_client:

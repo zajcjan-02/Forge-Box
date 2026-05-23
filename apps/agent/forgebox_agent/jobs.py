@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable
 from typing import Any
+from typing import Protocol
 
 from pydantic import BaseModel, Field
 
@@ -25,11 +26,43 @@ class AgentJob(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class AgentJobClient(Protocol):
+    def poll_job(self, identity: AgentIdentity) -> AgentJob | None: ...
+    def start_job(self, identity: AgentIdentity, job_id: str) -> dict[str, Any]: ...
+    def append_job_log(
+        self,
+        identity: AgentIdentity,
+        job_id: str,
+        level: str,
+        message: str,
+    ) -> dict[str, Any]: ...
+    def complete_job(
+        self,
+        identity: AgentIdentity,
+        job_id: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]: ...
+    def fail_job(
+        self,
+        identity: AgentIdentity,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, Any]: ...
+    def reject_job(
+        self,
+        identity: AgentIdentity,
+        job_id: str,
+        reason: str,
+    ) -> dict[str, Any]: ...
+    def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot) -> dict[str, Any]: ...
+    def get_system_info(self) -> dict[str, Any]: ...
+
+
 class AgentJobRunner:
     def __init__(
         self,
         *,
-        client: Any,
+        client: AgentJobClient,
         disk_path: str,
         metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
         logger: logging.Logger = LOGGER,

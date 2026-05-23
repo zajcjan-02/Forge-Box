@@ -7,6 +7,7 @@ from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
 from forgebox_agent.jobs import AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
+from forgebox_agent.runtime import AgentLoopSchedule
 from forgebox_agent.system_info import AgentSystemInfo, get_system_info
 
 LOGGER = logging.getLogger("forgebox_agent")
@@ -36,6 +37,11 @@ class ForgeBoxAgentApp:
             disk_path=self.settings.forgebox_agent_disk_path,
             metrics_getter=self.metrics_getter,
             logger=self.logger,
+        )
+        self.schedule = AgentLoopSchedule(
+            heartbeat_interval_seconds=self.settings.forgebox_heartbeat_interval_seconds,
+            metrics_interval_seconds=self.settings.forgebox_metrics_interval_seconds,
+            job_poll_interval_seconds=self.settings.forgebox_job_poll_interval_seconds,
         )
 
     def ensure_identity(self) -> AgentIdentity:
@@ -77,15 +83,8 @@ class ForgeBoxAgentApp:
         if job is not None:
             self.logger.info("Processed job %s of type %s", job.id, job.type)
 
-    def _seconds_until_next_run(self, last_run_at: float, interval_seconds: int) -> float:
-        elapsed = self.monotonic_fn() - last_run_at
-        return max(0.0, interval_seconds - elapsed)
-
     def run(self) -> None:
         identity: AgentIdentity | None = None
-        last_heartbeat_at: float | None = None
-        last_metrics_at: float | None = None
-        last_job_poll_at: float | None = None
 
         while True:
             try:
@@ -93,40 +92,19 @@ class ForgeBoxAgentApp:
                     identity = self.ensure_identity()
 
                 now = self.monotonic_fn()
-                if (
-                    last_heartbeat_at is None
-                    or now - last_heartbeat_at >= self.settings.forgebox_heartbeat_interval_seconds
-                ):
+                if self.schedule.heartbeat.is_due(now):
                     self.send_heartbeat(identity)
-                    last_heartbeat_at = now
+                    self.schedule.heartbeat.mark_ran(now)
 
-                if (
-                    last_metrics_at is None
-                    or now - last_metrics_at >= self.settings.forgebox_metrics_interval_seconds
-                ):
+                if self.schedule.metrics.is_due(now):
                     self.send_metrics(identity)
-                    last_metrics_at = now
+                    self.schedule.metrics.mark_ran(now)
 
-                if (
-                    last_job_poll_at is None
-                    or now - last_job_poll_at >= self.settings.forgebox_job_poll_interval_seconds
-                ):
+                if self.schedule.job_poll.is_due(now):
                     self.poll_for_job(identity)
-                    last_job_poll_at = now
+                    self.schedule.job_poll.mark_ran(now)
 
-                heartbeat_sleep = self._seconds_until_next_run(
-                    last_heartbeat_at,
-                    self.settings.forgebox_heartbeat_interval_seconds,
-                )
-                metrics_sleep = self._seconds_until_next_run(
-                    last_metrics_at,
-                    self.settings.forgebox_metrics_interval_seconds,
-                )
-                job_sleep = self._seconds_until_next_run(
-                    last_job_poll_at,
-                    self.settings.forgebox_job_poll_interval_seconds,
-                )
-                self.sleep_fn(max(1.0, min(heartbeat_sleep, metrics_sleep, job_sleep)))
+                self.sleep_fn(self.schedule.next_sleep_seconds(self.monotonic_fn()))
             except Exception as exc:
                 self.logger.warning("Agent loop error: %s", exc)
                 self.sleep_fn(5)
