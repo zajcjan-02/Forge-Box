@@ -46,3 +46,9 @@ def test_system_settings_table_exists_after_migration(configured_database: str) 
 
     assert inspector.has_table("system_settings") is True
 
+
+def test_stage4_job_tables_exist_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+
+    assert inspector.has_table("jobs") is True
+    assert inspector.has_table("job_logs") is True

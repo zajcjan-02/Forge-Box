@@ -12,6 +12,7 @@ def test_config_loads_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORGEBOX_AGENT_VERSION", "0.1.0")
     monkeypatch.setenv("FORGEBOX_HEARTBEAT_INTERVAL_SECONDS", "15")
     monkeypatch.setenv("FORGEBOX_METRICS_INTERVAL_SECONDS", "20")
+    monkeypatch.setenv("FORGEBOX_JOB_POLL_INTERVAL_SECONDS", "7")
     monkeypatch.setenv("FORGEBOX_AGENT_DISK_PATH", "/data")
     monkeypatch.setenv("FORGEBOX_AGENT_IDENTITY_PATH", "/tmp/identity.json")
 
@@ -23,5 +24,6 @@ def test_config_loads_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.forgebox_agent_version == "0.1.0"
     assert settings.forgebox_heartbeat_interval_seconds == 15
     assert settings.forgebox_metrics_interval_seconds == 20
+    assert settings.forgebox_job_poll_interval_seconds == 7
     assert settings.forgebox_agent_disk_path == "/data"
     assert settings.forgebox_agent_identity_path == Path("/tmp/identity.json")

@@ -27,6 +27,7 @@ def _build_settings(test_dir: Path) -> AgentSettings:
         forgebox_agent_version="0.1.0",
         forgebox_heartbeat_interval_seconds=15,
         forgebox_metrics_interval_seconds=15,
+        forgebox_job_poll_interval_seconds=5,
         forgebox_agent_disk_path="/",
         forgebox_agent_identity_path=test_dir / "identity.json",
     )
@@ -163,6 +164,9 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
             self.heartbeat_calls.append(identity)
             return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
 
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
         def submit_metrics(
             self,
             identity: AgentIdentity,
@@ -232,6 +236,9 @@ def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> N
         def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
             return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
 
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
         def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot) -> dict[str, str]:
             raise httpx.ConnectError("API unavailable")
 
@@ -242,6 +249,66 @@ def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> N
         raise RetryStop()
 
     test_dir = _make_test_dir("retry-metrics")
+    settings = _build_settings(test_dir)
+    save_identity(
+        settings.forgebox_agent_identity_path,
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_existing",
+        ),
+    )
+    app = ForgeBoxAgentApp(
+        settings=settings,
+        client=StubClient(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+        sleep_fn=fake_sleep,
+    )
+
+    try:
+        with pytest.raises(RetryStop):
+            app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert sleep_calls == [5]
+
+
+def test_agent_retries_job_poll_failure_without_unhandled_crash() -> None:
+    class RetryStop(Exception):
+        pass
+
+    class StubClient:
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+        def poll_job(self, identity: AgentIdentity):
+            raise httpx.ConnectError("API unavailable")
+
+    sleep_calls: list[int | float] = []
+
+    def fake_sleep(seconds: int | float) -> None:
+        sleep_calls.append(seconds)
+        raise RetryStop()
+
+    test_dir = _make_test_dir("retry-job-poll")
     settings = _build_settings(test_dir)
     save_identity(
         settings.forgebox_agent_identity_path,

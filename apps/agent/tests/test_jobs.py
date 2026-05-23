@@ -1,0 +1,267 @@
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+
+from forgebox_agent.identity import AgentIdentity
+from forgebox_agent.jobs import AgentJob, AgentJobRunner
+from forgebox_agent.metrics import MetricSnapshot
+
+
+def _identity() -> AgentIdentity:
+    return AgentIdentity(
+        agent_id="11111111-1111-1111-1111-111111111111",
+        node_id="22222222-2222-2222-2222-222222222222",
+        agent_token="fb_agent_registered",
+    )
+
+
+def _metrics() -> MetricSnapshot:
+    return MetricSnapshot(
+        cpu_percent=12.5,
+        memory_total_bytes=16_000,
+        memory_used_bytes=8_000,
+        memory_percent=50.0,
+        disk_total_bytes=100_000,
+        disk_used_bytes=40_000,
+        disk_percent=40.0,
+        uptime_seconds=100,
+        collected_at=datetime(2026, 5, 23, 12, 0, tzinfo=UTC),
+    )
+
+
+def test_no_job_response_is_handled_cleanly() -> None:
+    class StubClient:
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
+    runner = AgentJobRunner(
+        client=StubClient(),
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    assert runner.poll_and_process(_identity()) is None
+
+
+def test_ping_job_starts_logs_and_completes_in_order() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            self.calls.append(("poll", identity.agent_id))
+            return AgentJob(id="job-1", type="agent.ping", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.calls.append(("start", job_id))
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.calls.append(("log", message))
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.calls.append(("complete", result))
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for agent.ping")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for agent.ping")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for agent.ping")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    job = runner.poll_and_process(_identity())
+
+    assert job is not None
+    assert [call[0] for call in client.calls] == ["poll", "start", "log", "complete"]
+    assert client.calls[-1][1] == {"message": "pong"}
+
+
+def test_self_check_returns_safe_fields_without_token() -> None:
+    class StubClient:
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="agent.self_check", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.result = result
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for agent.self_check")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for agent.self_check")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for agent.self_check")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API", "stage": "stage4"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.result == {
+        "identity_loaded": True,
+        "api_reachable": True,
+        "metrics_collector_available": True,
+    }
+    assert "fb_agent_registered" not in str(client.result)
+
+
+def test_collect_metrics_once_submits_metrics_and_completes() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.metrics_submissions: list[MetricSnapshot] = []
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="agent.collect_metrics_once", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            self.metrics_submissions.append(metrics)
+            return {"status": "ok"}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for successful collect_metrics_once")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for allowlisted job")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/data",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert len(client.metrics_submissions) == 1
+    assert client.completed == [{"message": "metrics submitted"}]
+
+
+def test_unknown_job_type_is_rejected_without_execution() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.start_calls = 0
+            self.reject_calls: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="agent.run_command", payload={"command": "rm -rf /"})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.start_calls += 1
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for unsupported jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for unsupported jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            self.reject_calls.append(reason)
+            return {"status": "rejected"}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for unsupported jobs")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.start_calls == 0
+    assert client.reject_calls == ["unsupported job type"]
+
+
+def test_handler_exception_marks_job_failed() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.failures: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="agent.collect_metrics_once", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called when the handler fails")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for allowlisted job")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise httpx.ConnectError("API unavailable")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.failures == ["API unavailable"]

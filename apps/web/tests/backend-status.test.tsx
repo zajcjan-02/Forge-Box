@@ -15,7 +15,7 @@ describe("BackendStatus", () => {
       <BackendStatus
         systemInfo={{
           name: "ForgeBox API",
-          stage: "stage3",
+          stage: "stage4",
           version: "0.1.0",
         }}
       />,
@@ -23,7 +23,7 @@ describe("BackendStatus", () => {
 
     expect(screen.getByText("Backend: connected")).toBeInTheDocument();
     expect(screen.getByText("ForgeBox API")).toBeInTheDocument();
-    expect(screen.getByText("stage3")).toBeInTheDocument();
+    expect(screen.getByText("stage4")).toBeInTheDocument();
     expect(screen.getByText("0.1.0")).toBeInTheDocument();
   });
 });

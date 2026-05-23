@@ -176,22 +176,36 @@ def register_agent(
     return agent, raw_agent_token
 
 
-def heartbeat_agent(
+def authenticate_agent(
     db: Session,
-    payload: AgentHeartbeatRequest,
+    *,
+    agent_id: UUID,
+    agent_token: str,
 ) -> Agent:
     agent = db.scalar(
         select(Agent)
         .options(selectinload(Agent.node))
-        .where(Agent.id == payload.agent_id)
+        .where(Agent.id == agent_id)
     )
 
     if agent is None:
         raise AgentNotFoundError(AGENT_NOT_FOUND_MESSAGE)
 
-    if not verify_token(payload.agent_token, agent.token_hash):
+    if not verify_token(agent_token, agent.token_hash):
         raise AgentAuthenticationError(INVALID_AGENT_TOKEN_MESSAGE)
 
+    return agent
+
+
+def heartbeat_agent(
+    db: Session,
+    payload: AgentHeartbeatRequest,
+) -> Agent:
+    agent = authenticate_agent(
+        db,
+        agent_id=payload.agent_id,
+        agent_token=payload.agent_token,
+    )
     now = _utc_now()
     agent.status = payload.status
     agent.last_seen_at = now
@@ -206,18 +220,11 @@ def submit_agent_metrics(
     db: Session,
     payload: AgentMetricSubmitRequest,
 ) -> NodeMetricSnapshot:
-    agent = db.scalar(
-        select(Agent)
-        .options(selectinload(Agent.node))
-        .where(Agent.id == payload.agent_id)
+    agent = authenticate_agent(
+        db,
+        agent_id=payload.agent_id,
+        agent_token=payload.agent_token,
     )
-
-    if agent is None:
-        raise AgentNotFoundError(AGENT_NOT_FOUND_MESSAGE)
-
-    if not verify_token(payload.agent_token, agent.token_hash):
-        raise AgentAuthenticationError(INVALID_AGENT_TOKEN_MESSAGE)
-
     now = _utc_now()
     snapshot = NodeMetricSnapshot(
         node_id=agent.node_id,

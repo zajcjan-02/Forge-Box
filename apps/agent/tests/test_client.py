@@ -5,6 +5,7 @@ import pytest
 
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.identity import AgentIdentity
+from forgebox_agent.jobs import AgentJob
 from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.system_info import AgentSystemInfo
 
@@ -193,3 +194,88 @@ def test_metrics_submission_surfaces_api_failures() -> None:
                 collected_at="2026-05-22T20:00:00Z",
             ),
         )
+
+
+def test_poll_job_uses_identity_and_parses_the_allowlisted_payload() -> None:
+    observed: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["url"] = str(request.url)
+        observed["json"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            status_code=200,
+            json={
+                "job": {
+                    "id": "job-1",
+                    "type": "agent.ping",
+                    "payload": {},
+                }
+            },
+        )
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+
+    job = client.poll_job(
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_registered",
+        )
+    )
+
+    assert observed["url"] == "http://api:8000/api/v1/agents/jobs/poll"
+    assert observed["json"] == {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "agent_token": "fb_agent_registered",
+    }
+    assert job == AgentJob(id="job-1", type="agent.ping", payload={})
+
+
+def test_job_complete_and_reject_requests_include_identity_and_body() -> None:
+    observed: list[tuple[str, dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed.append(
+            (
+                str(request.url),
+                json.loads(request.content.decode("utf-8")),
+            )
+        )
+        return httpx.Response(status_code=200, json={"status": "ok"})
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+    identity = AgentIdentity(
+        agent_id="11111111-1111-1111-1111-111111111111",
+        node_id="22222222-2222-2222-2222-222222222222",
+        agent_token="fb_agent_registered",
+    )
+
+    client.complete_job(identity, "job-1", {"message": "pong"})
+    client.reject_job(identity, "job-2", "unsupported job type")
+
+    assert observed == [
+        (
+            "http://api:8000/api/v1/agents/jobs/job-1/complete",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "result": {"message": "pong"},
+            },
+        ),
+        (
+            "http://api:8000/api/v1/agents/jobs/job-2/reject",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "reason": "unsupported job type",
+            },
+        ),
+    ]

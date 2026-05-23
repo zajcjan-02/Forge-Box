@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "ForgeBox API"
-    app_stage: str = "stage3"
+    app_stage: str = "stage4"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
     postgres_db: str = "forgebox"

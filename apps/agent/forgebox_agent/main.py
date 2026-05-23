@@ -5,6 +5,7 @@ from collections.abc import Callable
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
+from forgebox_agent.jobs import AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
 from forgebox_agent.system_info import AgentSystemInfo, get_system_info
 
@@ -21,6 +22,7 @@ class ForgeBoxAgentApp:
         sleep_fn: Callable[[int | float], None] = time.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
         logger: logging.Logger = LOGGER,
+        job_runner: AgentJobRunner | None = None,
     ) -> None:
         self.settings = settings
         self.client = client
@@ -29,6 +31,12 @@ class ForgeBoxAgentApp:
         self.sleep_fn = sleep_fn
         self.monotonic_fn = monotonic_fn
         self.logger = logger
+        self.job_runner = job_runner or AgentJobRunner(
+            client=self.client,
+            disk_path=self.settings.forgebox_agent_disk_path,
+            metrics_getter=self.metrics_getter,
+            logger=self.logger,
+        )
 
     def ensure_identity(self) -> AgentIdentity:
         identity = load_identity(self.settings.forgebox_agent_identity_path)
@@ -64,6 +72,11 @@ class ForgeBoxAgentApp:
             response.get("collected_at", metrics.collected_at.isoformat()),
         )
 
+    def poll_for_job(self, identity: AgentIdentity) -> None:
+        job = self.job_runner.poll_and_process(identity)
+        if job is not None:
+            self.logger.info("Processed job %s of type %s", job.id, job.type)
+
     def _seconds_until_next_run(self, last_run_at: float, interval_seconds: int) -> float:
         elapsed = self.monotonic_fn() - last_run_at
         return max(0.0, interval_seconds - elapsed)
@@ -72,6 +85,7 @@ class ForgeBoxAgentApp:
         identity: AgentIdentity | None = None
         last_heartbeat_at: float | None = None
         last_metrics_at: float | None = None
+        last_job_poll_at: float | None = None
 
         while True:
             try:
@@ -93,6 +107,13 @@ class ForgeBoxAgentApp:
                     self.send_metrics(identity)
                     last_metrics_at = now
 
+                if (
+                    last_job_poll_at is None
+                    or now - last_job_poll_at >= self.settings.forgebox_job_poll_interval_seconds
+                ):
+                    self.poll_for_job(identity)
+                    last_job_poll_at = now
+
                 heartbeat_sleep = self._seconds_until_next_run(
                     last_heartbeat_at,
                     self.settings.forgebox_heartbeat_interval_seconds,
@@ -101,7 +122,11 @@ class ForgeBoxAgentApp:
                     last_metrics_at,
                     self.settings.forgebox_metrics_interval_seconds,
                 )
-                self.sleep_fn(max(1.0, min(heartbeat_sleep, metrics_sleep)))
+                job_sleep = self._seconds_until_next_run(
+                    last_job_poll_at,
+                    self.settings.forgebox_job_poll_interval_seconds,
+                )
+                self.sleep_fn(max(1.0, min(heartbeat_sleep, metrics_sleep, job_sleep)))
             except Exception as exc:
                 self.logger.warning("Agent loop error: %s", exc)
                 self.sleep_fn(5)

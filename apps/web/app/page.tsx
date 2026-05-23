@@ -10,13 +10,16 @@ export default async function HomePage() {
     <main>
       <section>
         <h1>ForgeBox</h1>
-        <p>Stage 3 Agent Metrics Heartbeat</p>
-        <p>ForgeBox can now accept a minimal remote agent and receive CPU, memory, disk, and uptime metrics from it.</p>
+        <p>Stage 4 Job System Foundation</p>
+        <p>ForgeBox can now accept a minimal remote agent, receive metrics from it, and dispatch a safe allowlisted diagnostic job lifecycle.</p>
         <p>
           <Link href="/nodes">View nodes</Link>
         </p>
         <p>
           <Link href="/agents">View agents</Link>
+        </p>
+        <p>
+          <Link href="/jobs">View jobs</Link>
         </p>
         <BackendStatus systemInfo={systemInfo} />
       </section>

@@ -36,6 +36,7 @@ class Agent(Base):
     )
 
     node = relationship("Node", back_populates="agents")
+    jobs = relationship("Job", back_populates="agent", cascade="all, delete-orphan")
 
     @property
     def node_name(self) -> str | None:
