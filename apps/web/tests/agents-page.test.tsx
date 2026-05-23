@@ -34,9 +34,9 @@ describe("AgentsPage", () => {
 
     expect(screen.getByRole("heading", { name: "Agents" })).toBeInTheDocument();
     expect(screen.getByText("simulated-agent")).toBeInTheDocument();
-    expect(screen.getByText("Status: online")).toBeInTheDocument();
+    expect(screen.getByText("online")).toBeInTheDocument();
     expect(screen.getByText("Version: 0.1.0")).toBeInTheDocument();
     expect(screen.getByText("Node: simulated-agent")).toBeInTheDocument();
-    expect(screen.getByText("Last seen: 2026-05-22T19:10:00Z")).toBeInTheDocument();
+    expect(screen.getByText("2026-05-22T19:10:00Z")).toBeInTheDocument();
   });
 });

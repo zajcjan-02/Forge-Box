@@ -44,6 +44,20 @@ vi.mock("../lib/api", () => ({
       can_manage_forgebox_deployments: true,
     },
   })),
+  getJobs: vi.fn(async () => [
+    {
+      id: "job-2",
+      agent_id: "11111111-1111-1111-1111-111111111111",
+      agent_name: "simulated-agent",
+      node_id: "22222222-2222-2222-2222-222222222222",
+      node_name: "simulated-agent",
+      deployment_id: null,
+      type: "runtime.capabilities.inspect",
+      status: "succeeded",
+      created_at: "2026-05-23T10:00:00Z",
+      completed_at: "2026-05-23T10:01:00Z",
+    },
+  ]),
   getNodes: vi.fn(async () => []),
   getNode: vi.fn(async () => null),
   getLatestNodeMetrics: vi.fn(async () => null),
@@ -79,7 +93,7 @@ describe("AgentDetailPage", () => {
     expect(
       screen.getByText("Agent ID: 11111111-1111-1111-1111-111111111111"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Status: online")).toBeInTheDocument();
+    expect(screen.getAllByText("online").length).toBeGreaterThan(0);
     expect(screen.getByText("Version: 0.1.0")).toBeInTheDocument();
     expect(
       screen.getByRole("link", {
@@ -88,7 +102,6 @@ describe("AgentDetailPage", () => {
     ).toHaveAttribute("href", "/nodes/22222222-2222-2222-2222-222222222222");
     expect(screen.getByText("Registered at: 2026-05-22T19:00:00Z")).toBeInTheDocument();
     expect(screen.getByText("Last seen: 2026-05-22T19:10:00Z")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Runtime" })).toBeInTheDocument();
     expect(screen.getByText("Docker available: true")).toBeInTheDocument();
     expect(screen.getByText("Docker version: 26.1.4")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Inspect runtime capabilities" })).toBeInTheDocument();
@@ -97,6 +110,8 @@ describe("AgentDetailPage", () => {
     expect(screen.getByRole("button", { name: "List smoke deployments" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop smoke app" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Recent Jobs" })).toBeInTheDocument();
+    expect(screen.getByText("runtime.capabilities.inspect")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "forgebox-smoke-app" })).toHaveAttribute(
       "href",
       "/deployments/deployment-1",

@@ -9,6 +9,7 @@ vi.mock("../lib/api", () => ({
       agent_name: "simulated-agent",
       node_id: "22222222-2222-2222-2222-222222222222",
       node_name: "simulated-agent-node",
+      deployment_id: null,
       type: "agent.ping",
       status: "succeeded",
       created_at: "2026-05-23T12:00:00Z",
@@ -37,7 +38,7 @@ describe("JobsPage", () => {
 
     expect(screen.getByRole("heading", { name: "Jobs" })).toBeInTheDocument();
     expect(screen.getByText("agent.ping")).toBeInTheDocument();
-    expect(screen.getByText("Status: succeeded")).toBeInTheDocument();
+    expect(screen.getByText("succeeded")).toBeInTheDocument();
     expect(screen.getByText("Agent: simulated-agent")).toBeInTheDocument();
     expect(screen.getByText("Node: simulated-agent-node")).toBeInTheDocument();
     expect(screen.getByText("Created at: 2026-05-23T12:00:00Z")).toBeInTheDocument();

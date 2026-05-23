@@ -1,7 +1,12 @@
 import Link from "next/link";
 
+import { PageHeader } from "../../../components/layout/PageHeader";
 import { RuntimeActionButtons } from "../../../components/runtime-action-buttons";
-import { getAgent, getDeployments, getLatestRuntimeCapabilities } from "../../../lib/api";
+import { StatusBadge } from "../../../components/status/StatusBadge";
+import { Card } from "../../../components/ui/Card";
+import { EmptyState } from "../../../components/ui/EmptyState";
+import { ErrorState } from "../../../components/ui/ErrorState";
+import { getAgent, getDeployments, getJobs, getLatestRuntimeCapabilities } from "../../../lib/api";
 
 type AgentDetailPageProps = {
   params: Promise<{
@@ -12,110 +17,197 @@ type AgentDetailPageProps = {
 
 export default async function AgentDetailPage({ params }: AgentDetailPageProps) {
   const { id } = await params;
-  const [agent, deployments, latestCapabilities] = await Promise.all([
+  const [agent, deployments, latestCapabilities, recentJobs] = await Promise.all([
     getAgent(id),
     getDeployments({ agentId: id, limit: 10 }),
     getLatestRuntimeCapabilities(id),
+    getJobs({ agentId: id, limit: 5 }),
   ]);
 
   if (!agent) {
     return (
-      <main>
-        <section>
-          <h1>Agent not found.</h1>
-          <p>
-            <Link href="/agents">Back to agents</Link>
-          </p>
-        </section>
-      </main>
+      <div className="space-y-4">
+        <ErrorState title="Agent not found." message="The requested agent could not be loaded." />
+        <Link href="/agents" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+          Back to agents
+        </Link>
+      </div>
     );
   }
 
   return (
-    <main>
-      <section>
-        <p>
-          <Link href="/agents">Back to agents</Link>
-        </p>
-        <h1>{agent.name}</h1>
-        <p>Agent ID: {agent.id}</p>
-        <p>Status: {agent.status}</p>
-        <p>Version: {agent.version}</p>
-        <p>
-          Node: <Link href={`/nodes/${agent.node_id}`}>{agent.node_name ?? agent.node_id}</Link>
-        </p>
-        <p>Registered at: {agent.registered_at}</p>
-        <p>Last seen: {agent.last_seen_at ?? "never"}</p>
-        <h2>Runtime</h2>
-        {latestCapabilities ? (
-          <>
-            <p>Last inspected at: {latestCapabilities.completed_at}</p>
-            <p>Runtime: {latestCapabilities.capabilities.runtime}</p>
-            <p>Docker available: {String(latestCapabilities.capabilities.docker_available)}</p>
-            <p>Docker version: {latestCapabilities.capabilities.docker_version ?? "unavailable"}</p>
-            <p>Compose available: {String(latestCapabilities.capabilities.compose_available)}</p>
-            <p>Compose version: {latestCapabilities.capabilities.compose_version ?? "unavailable"}</p>
-            <p>
-              Can manage ForgeBox deployments:{" "}
-              {String(latestCapabilities.capabilities.can_manage_forgebox_deployments)}
-            </p>
-          </>
-        ) : (
-          <p>No runtime inspection result yet.</p>
-        )}
-        <RuntimeActionButtons
-          agentId={agent.id}
-          actions={[
-            {
-              action: "inspect",
-              label: "Inspect runtime capabilities",
-              successTarget: "job",
-            },
-          ]}
-        />
-        <h2>Smoke App Actions</h2>
-        <RuntimeActionButtons
-          agentId={agent.id}
-          actions={[
-            {
-              action: "deploy",
-              label: "Deploy smoke app",
-              successTarget: "deployment",
-            },
-            {
-              action: "list",
-              label: "List smoke deployments",
-              successTarget: "job",
-            },
-            {
-              action: "stop",
-              label: "Stop smoke app",
-              successTarget: "deployment",
-            },
-            {
-              action: "remove",
-              label: "Remove smoke app",
-              successTarget: "deployment",
-            },
-          ]}
-        />
-        {deployments.length === 0 ? (
-          <p>No smoke deployments recorded for this agent.</p>
-        ) : (
-          <>
-            <h3>Recent Deployments</h3>
-            {deployments.map((deployment) => (
-              <article key={deployment.id}>
-                <p>
-                  <Link href={`/deployments/${deployment.id}`}>{deployment.name}</Link>
-                </p>
-                <p>Status: {deployment.status}</p>
-                <p>Runtime: {deployment.runtime}</p>
-              </article>
-            ))}
-          </>
-        )}
-      </section>
-    </main>
+    <div className="space-y-6">
+      <PageHeader
+        title={agent.name}
+        description="Registered agent overview, runtime capability state, existing action controls, and recent activity."
+        actions={
+          <Link href="/agents" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+            Back to agents
+          </Link>
+        }
+      />
+      <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <Card title="Overview" description="Identity, version, and node linkage for this agent.">
+          <dl className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Agent ID</dt>
+              <dd className="mt-1 font-mono text-xs text-slate-300">{`Agent ID: ${agent.id}`}</dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Status</dt>
+              <dd className="mt-2 flex items-center gap-3">
+                <span className="text-sm text-slate-400">Status:</span>
+                <StatusBadge status={agent.status} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Version</dt>
+              <dd className="mt-1 font-mono text-xs text-slate-300">{`Version: ${agent.version}`}</dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Node</dt>
+              <dd className="mt-1 text-sm text-slate-200">
+                Node:{" "}
+                <Link href={`/nodes/${agent.node_id}`} className="text-sky-300 hover:text-sky-200">
+                  {agent.node_name ?? agent.node_id}
+                </Link>
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Registered</dt>
+              <dd className="mt-1 text-sm text-slate-300">{`Registered at: ${agent.registered_at}`}</dd>
+            </div>
+            <div>
+              <dt className="text-xs uppercase tracking-wide text-slate-500">Last seen</dt>
+              <dd className="mt-1 text-sm text-slate-300">{`Last seen: ${agent.last_seen_at ?? "never"}`}</dd>
+            </div>
+          </dl>
+        </Card>
+        <Card title="Runtime" description="Most recent runtime capability inspection for this agent.">
+          {latestCapabilities ? (
+            <dl className="grid gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Inspection time</dt>
+                <dd className="mt-1 text-sm text-slate-200">{`Last inspected at: ${latestCapabilities.completed_at}`}</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Runtime</dt>
+                <dd className="mt-1 font-mono text-xs text-slate-300">{`Runtime: ${latestCapabilities.capabilities.runtime}`}</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Docker available</dt>
+                <dd className="mt-1 text-sm text-slate-200">{`Docker available: ${String(latestCapabilities.capabilities.docker_available)}`}</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Docker version</dt>
+                <dd className="mt-1 text-sm text-slate-200">{`Docker version: ${latestCapabilities.capabilities.docker_version ?? "unavailable"}`}</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Compose available</dt>
+                <dd className="mt-1 text-sm text-slate-200">{`Compose available: ${String(latestCapabilities.capabilities.compose_available)}`}</dd>
+              </div>
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Compose version</dt>
+                <dd className="mt-1 text-sm text-slate-200">{`Compose version: ${latestCapabilities.capabilities.compose_version ?? "unavailable"}`}</dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Managed deployments</dt>
+                <dd className="mt-1 text-sm text-slate-200">
+                  Can manage ForgeBox deployments: {String(latestCapabilities.capabilities.can_manage_forgebox_deployments)}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <EmptyState title="No runtime inspection result yet." description="Run the runtime inspection action to populate this section." />
+          )}
+        </Card>
+      </div>
+      <Card title="Actions" description="Existing Stage 5 runtime actions for capability inspection and smoke app lifecycle control.">
+        <div className="space-y-6">
+          <div className="space-y-3">
+            <h2 className="text-lg font-semibold text-white">Runtime</h2>
+            <RuntimeActionButtons
+              agentId={agent.id}
+              actions={[
+                {
+                  action: "inspect",
+                  label: "Inspect runtime capabilities",
+                  successTarget: "job",
+                },
+              ]}
+            />
+          </div>
+          <div className="space-y-3">
+            <h2 className="text-lg font-semibold text-white">Smoke App Actions</h2>
+            <RuntimeActionButtons
+              agentId={agent.id}
+              actions={[
+                {
+                  action: "deploy",
+                  label: "Deploy smoke app",
+                  successTarget: "deployment",
+                },
+                {
+                  action: "list",
+                  label: "List smoke deployments",
+                  successTarget: "job",
+                },
+                {
+                  action: "stop",
+                  label: "Stop smoke app",
+                  successTarget: "deployment",
+                },
+                {
+                  action: "remove",
+                  label: "Remove smoke app",
+                  successTarget: "deployment",
+                },
+              ]}
+            />
+          </div>
+        </div>
+      </Card>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <Card title="Recent Jobs" description="Most recent jobs already recorded for this agent.">
+          {recentJobs.length === 0 ? (
+            <EmptyState title="No jobs yet." description="Recent jobs for this agent will appear here." />
+          ) : (
+            <div className="space-y-4">
+              {recentJobs.map((job) => (
+                <article key={job.id} className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <Link href={`/jobs/${job.id}`} className="font-mono text-xs text-sky-300 hover:text-sky-200">
+                      {job.type}
+                    </Link>
+                    <StatusBadge status={job.status} />
+                  </div>
+                  <p className="mt-3 text-sm text-slate-300">{`Created at: ${job.created_at}`}</p>
+                  <p className="mt-1 text-sm text-slate-400">{`Completed at: ${job.completed_at ?? "not completed"}`}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </Card>
+        <Card title="Recent Deployments" description="Smoke deployment records associated with this agent.">
+          {deployments.length === 0 ? (
+            <EmptyState title="No smoke deployments recorded for this agent." description="Deploy the smoke app to create a linked deployment record." />
+          ) : (
+            <div className="space-y-4">
+              {deployments.map((deployment) => (
+                <article key={deployment.id} className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <Link href={`/deployments/${deployment.id}`} className="font-medium text-white hover:text-sky-300">
+                      {deployment.name}
+                    </Link>
+                    <StatusBadge status={deployment.status} />
+                  </div>
+                  <p className="mt-3 font-mono text-xs text-slate-400">{`Runtime: ${deployment.runtime}`}</p>
+                </article>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
   );
 }

@@ -9,7 +9,7 @@ import HomePage from "../app/page";
 
 
 describe("HomePage", () => {
-  it("renders the Stage 4 shell content", async () => {
+  it("renders the dashboard overview cards", async () => {
     const page = await HomePage();
 
     render(page);
@@ -19,10 +19,13 @@ describe("HomePage", () => {
         name: "ForgeBox",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Stage 4 Job System Foundation")).toBeInTheDocument();
     expect(
-      screen.getByText("ForgeBox can now accept a minimal remote agent, receive metrics from it, and dispatch a safe allowlisted diagnostic job lifecycle."),
+      screen.getByText(/Stage 6 infrastructure dashboard shell/i),
     ).toBeInTheDocument();
+    expect(screen.getByText("Nodes")).toBeInTheDocument();
+    expect(screen.getByText("Agents")).toBeInTheDocument();
+    expect(screen.getByText("Jobs")).toBeInTheDocument();
+    expect(screen.getByText("Deployments")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View nodes" })).toHaveAttribute("href", "/nodes");
     expect(screen.getByRole("link", { name: "View agents" })).toHaveAttribute("href", "/agents");
     expect(screen.getByRole("link", { name: "View jobs" })).toHaveAttribute("href", "/jobs");

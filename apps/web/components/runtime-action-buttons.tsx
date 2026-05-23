@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Button } from "./ui/Button";
+
 type RuntimeActionKind = "inspect" | "deploy" | "list" | "stop" | "remove";
 type RuntimeSuccessTarget = "job" | "deployment";
 
@@ -15,6 +17,14 @@ export type RuntimeActionButtonConfig = {
 type RuntimeActionButtonsProps = {
   agentId: string;
   actions: RuntimeActionButtonConfig[];
+};
+
+const ACTION_VARIANTS: Record<RuntimeActionKind, "primary" | "secondary" | "danger" | "ghost"> = {
+  inspect: "secondary",
+  deploy: "primary",
+  list: "ghost",
+  stop: "secondary",
+  remove: "danger",
 };
 
 function getErrorMessage(payload: unknown, fallback: string): string {
@@ -72,21 +82,28 @@ export function RuntimeActionButtons({ agentId, actions }: RuntimeActionButtonsP
   }
 
   return (
-    <div>
+    <div className="space-y-3">
       {errorMessage ? (
-        <p role="alert">{errorMessage}</p>
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100"
+        >
+          {errorMessage}
+        </div>
       ) : null}
-      {actions.map((config) => (
-        <p key={config.action}>
-          <button
+      <div className="flex flex-wrap gap-3">
+        {actions.map((config) => (
+          <Button
+            key={config.action}
             type="button"
+            variant={ACTION_VARIANTS[config.action]}
             onClick={() => void runAction(config)}
             disabled={pendingAction !== null}
           >
             {pendingAction === config.action ? `Working: ${config.label}` : config.label}
-          </button>
-        </p>
-      ))}
+          </Button>
+        ))}
+      </div>
     </div>
   );
 }

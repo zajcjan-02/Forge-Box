@@ -48,7 +48,7 @@ describe("DeploymentsPage", () => {
       "href",
       "/deployments/deployment-1",
     );
-    expect(screen.getByText("running")).toBeInTheDocument();
+    expect(screen.getAllByText("running").length).toBeGreaterThan(0);
     expect(screen.getByText("docker_compose")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "agent-1" })).toHaveAttribute("href", "/agents/agent-1");
     expect(screen.getByRole("link", { name: "node-1" })).toHaveAttribute("href", "/nodes/node-1");

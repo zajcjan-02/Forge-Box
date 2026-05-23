@@ -63,7 +63,7 @@ describe("JobDetailPage", () => {
     render(page);
 
     expect(screen.getByRole("heading", { name: "Job job-1" })).toBeInTheDocument();
-    expect(screen.getByText("Status: failed")).toBeInTheDocument();
+    expect(screen.getAllByText("failed").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: "simulated-agent" })).toHaveAttribute(
       "href",
       "/agents/11111111-1111-1111-1111-111111111111",

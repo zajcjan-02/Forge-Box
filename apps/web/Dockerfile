@@ -8,6 +8,8 @@ COPY package.json ./
 COPY package-lock.json ./
 COPY tsconfig.json ./
 COPY next.config.ts ./
+COPY tailwind.config.ts ./
+COPY postcss.config.js ./
 COPY vitest.config.ts ./
 COPY vitest.setup.ts ./
 COPY next-env.d.ts ./

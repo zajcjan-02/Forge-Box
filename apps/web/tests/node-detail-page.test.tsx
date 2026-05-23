@@ -81,7 +81,7 @@ describe("NodeDetailPage", () => {
       screen.getByRole("heading", { name: "local-control-plane" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Hostname: forgebox-host")).toBeInTheDocument();
-    expect(screen.getByText("Status: online")).toBeInTheDocument();
+    expect(screen.getByText("online")).toBeInTheDocument();
     expect(screen.getByText("Role: control-plane")).toBeInTheDocument();
     expect(screen.getByText("Runtime: docker-compose")).toBeInTheDocument();
     expect(screen.getAllByText("CPU").length).toBeGreaterThan(0);
@@ -113,7 +113,7 @@ describe("NodeDetailPage", () => {
     expect(screen.getByText("Disk")).toBeInTheDocument();
     expect(screen.getByText("Uptime")).toBeInTheDocument();
     expect(screen.getByText("Last collected")).toBeInTheDocument();
-    expect(screen.getByText("No metrics collected yet.")).toBeInTheDocument();
+    expect(screen.getAllByText("No metrics collected yet.").length).toBeGreaterThan(0);
     expect(screen.queryByRole("table", { name: "Recent Metrics" })).not.toBeInTheDocument();
   });
 });

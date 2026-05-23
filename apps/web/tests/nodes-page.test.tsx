@@ -58,7 +58,7 @@ describe("NodesPage", () => {
 
     expect(screen.getByRole("heading", { name: "Nodes" })).toBeInTheDocument();
     expect(screen.getByText("local-control-plane")).toBeInTheDocument();
-    expect(screen.getAllByText("Status: online")).toHaveLength(2);
+    expect(screen.getAllByText("online")).toHaveLength(2);
     expect(screen.getByText("Role: control-plane")).toBeInTheDocument();
     expect(screen.getByText("Runtime: docker-compose")).toBeInTheDocument();
     expect(screen.getByText("Local: yes")).toBeInTheDocument();

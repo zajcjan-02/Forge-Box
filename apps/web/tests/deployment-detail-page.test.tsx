@@ -86,9 +86,9 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getByRole("heading", { name: "forgebox-smoke-app" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
     expect(screen.getByText("Deployment ID: deployment-1")).toBeInTheDocument();
-    expect(screen.getByText("Status: running")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Runtime metadata" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Linked jobs" })).toBeInTheDocument();
+    expect(screen.getAllByText("running").length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Runtime Metadata" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Linked Jobs" })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "runtime.compose.deploy_smoke_app" }),
     ).toHaveAttribute("href", "/jobs/job-1");

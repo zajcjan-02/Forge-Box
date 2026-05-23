@@ -1,0 +1,23 @@
+import { render, screen } from "@testing-library/react";
+
+import { AppShell } from "../components/layout/AppShell";
+
+describe("AppShell", () => {
+  it("renders the primary navigation links", () => {
+    render(
+      <AppShell>
+        <div>Test content</div>
+      </AppShell>,
+    );
+
+    expect(screen.getByRole("link", { name: "Dashboard" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/nodes");
+    expect(screen.getByRole("link", { name: "Agents" })).toHaveAttribute("href", "/agents");
+    expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("href", "/jobs");
+    expect(screen.getByRole("link", { name: "Deployments" })).toHaveAttribute(
+      "href",
+      "/deployments",
+    );
+    expect(screen.getByText("Test content")).toBeInTheDocument();
+  });
+});

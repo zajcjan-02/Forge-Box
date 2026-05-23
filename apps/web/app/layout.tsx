@@ -3,9 +3,11 @@ import "./globals.css";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
+import { AppShell } from "../components/layout/AppShell";
+
 export const metadata: Metadata = {
   title: "ForgeBox",
-  description: "ForgeBox Stage 4 safe diagnostic job system foundation",
+  description: "ForgeBox developer infrastructure dashboard",
 };
 
 type RootLayoutProps = {
@@ -15,7 +17,9 @@ type RootLayoutProps = {
 export default function RootLayout({ children }: RootLayoutProps) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <AppShell>{children}</AppShell>
+      </body>
     </html>
   );
 }

@@ -1,0 +1,74 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+import { Badge } from "../ui/Badge";
+
+const NAV_ITEMS = [
+  { href: "/", label: "Dashboard" },
+  { href: "/nodes", label: "Nodes" },
+  { href: "/agents", label: "Agents" },
+  { href: "/jobs", label: "Jobs" },
+  { href: "/deployments", label: "Deployments" },
+];
+
+type AppShellProps = {
+  children: ReactNode;
+};
+
+export function AppShell({ children }: AppShellProps) {
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <div className="mx-auto flex min-h-screen max-w-7xl flex-col lg:flex-row">
+        <aside className="border-b border-slate-800 bg-slate-950/95 px-4 py-5 backdrop-blur lg:sticky lg:top-0 lg:min-h-screen lg:w-72 lg:border-b-0 lg:border-r lg:px-6">
+          <div className="flex items-center justify-between gap-4 lg:flex-col lg:items-start">
+            <div className="space-y-2">
+              <Link href="/" className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-white">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-sky-400/30 bg-sky-400/10 text-sm text-sky-300">
+                  FB
+                </span>
+                ForgeBox
+              </Link>
+              <p className="max-w-xs text-sm text-slate-400">
+                Developer infrastructure dashboard for nodes, agents, jobs, and smoke deployments.
+              </p>
+            </div>
+            <div className="flex gap-2 lg:flex-col lg:items-start">
+              <Badge variant="accent">Stage 6</Badge>
+              <Badge variant="neutral">Local Dev</Badge>
+            </div>
+          </div>
+          <nav aria-label="Primary" className="mt-6 flex flex-wrap gap-2 lg:mt-10 lg:flex-col">
+            {NAV_ITEMS.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-700 hover:bg-slate-900 hover:text-white focus:outline-none focus:ring-2 focus:ring-sky-400/70"
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </aside>
+        <div className="flex-1">
+          <header className="border-b border-slate-800 bg-slate-950/70 px-4 py-4 backdrop-blur sm:px-6 lg:px-8">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-[0.2em] text-slate-500">
+                  Infrastructure View
+                </p>
+                <p className="text-sm text-slate-400">
+                  Same ForgeBox behavior, polished frontend shell.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Badge variant="success">API-linked</Badge>
+                <Badge variant="neutral">Tailwind UI</Badge>
+              </div>
+            </div>
+          </header>
+          <main className="px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
+        </div>
+      </div>
+    </div>
+  );
+}
