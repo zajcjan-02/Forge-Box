@@ -19,6 +19,7 @@ class JobListItem(BaseModel):
     agent_name: str | None = None
     node_id: UUID
     node_name: str | None = None
+    deployment_id: UUID | None = None
     type: str
     status: str
     created_at: datetime
@@ -33,6 +34,7 @@ class JobRead(BaseModel):
     agent_name: str | None = None
     node_id: UUID
     node_name: str | None = None
+    deployment_id: UUID | None = None
     type: str
     status: str
     payload: dict[str, Any]

@@ -46,6 +46,11 @@ class Node(Base):
         back_populates="node",
         cascade="all, delete-orphan",
     )
+    deployments = relationship(
+        "Deployment",
+        back_populates="node",
+        cascade="all, delete-orphan",
+    )
     jobs = relationship(
         "Job",
         back_populates="node",

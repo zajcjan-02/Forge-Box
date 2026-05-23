@@ -265,3 +265,110 @@ def test_handler_exception_marks_job_failed() -> None:
     runner.poll_and_process(_identity())
 
     assert client.failures == ["API unavailable"]
+
+
+def test_runtime_capabilities_inspect_job_completes_with_safe_result() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="runtime.capabilities.inspect", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for runtime.capabilities.inspect")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for runtime.capabilities.inspect")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for runtime.capabilities.inspect")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    job = runner.poll_and_process(_identity())
+
+    assert job is not None
+    assert client.completed == [
+        {
+            "docker_available": False,
+            "docker_version": None,
+            "compose_available": False,
+            "compose_version": None,
+            "runtime": "docker_compose",
+            "can_manage_forgebox_deployments": False,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "job_type",
+    [
+        "runtime.compose.deploy_smoke_app",
+        "runtime.compose.list_deployments",
+        "runtime.compose.stop_smoke_app",
+        "runtime.compose.remove_smoke_app",
+    ],
+)
+def test_runtime_jobs_fail_safely_until_stage5b(job_type: str) -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.failures: list[str] = []
+            self.complete_calls = 0
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type=job_type, payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.complete_calls += 1
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for allowlisted runtime jobs")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for Stage 5A runtime jobs")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    job = runner.poll_and_process(_identity())
+
+    assert job is not None
+    assert client.complete_calls == 0
+    assert client.failures == ["not implemented in Stage 5A"]

@@ -3,9 +3,11 @@ from fastapi import APIRouter
 from app.api.v1.agent_jobs import router as agent_jobs_router
 from app.api.v1.agent_join_tokens import router as agent_join_tokens_router
 from app.api.v1.agents import router as agents_router
+from app.api.v1.deployments import router as deployments_router
 from app.api.v1.health import router as health_router
 from app.api.v1.jobs import router as jobs_router
 from app.api.v1.nodes import router as nodes_router
+from app.api.v1.runtime import router as runtime_router
 from app.api.v1.system import router as system_router
 
 api_router = APIRouter()
@@ -13,6 +15,8 @@ api_router.include_router(system_router, prefix="/system", tags=["system"])
 api_router.include_router(agent_join_tokens_router)
 api_router.include_router(agent_jobs_router)
 api_router.include_router(agents_router)
+api_router.include_router(deployments_router)
 api_router.include_router(jobs_router)
 api_router.include_router(nodes_router)
+api_router.include_router(runtime_router)
 api_router.include_router(health_router)

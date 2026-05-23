@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -99,6 +100,57 @@ def test_create_job_rejects_unknown_type_and_missing_agent(client: TestClient) -
     assert unknown_type.status_code in {400, 404, 422}
     assert "rm -rf" not in unknown_type.text
     assert missing_agent.status_code == 404
+
+
+def test_runtime_capabilities_job_is_accepted_with_empty_payload(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    response = _create_job(
+        client,
+        agent_id=agent.id,
+        job_type="runtime.capabilities.inspect",
+        payload={},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["type"] == "runtime.capabilities.inspect"
+    assert response.json()["payload"] == {}
+
+
+@pytest.mark.parametrize(
+    ("job_type", "payload", "expected_fragment"),
+    [
+        ("runtime.compose.execute", {}, "Unsupported job type"),
+        ("runtime.shell.exec", {}, "Unsupported job type"),
+        ("runtime.compose.deploy_smoke_app", {"command": "docker run nginx"}, "command"),
+        ("runtime.compose.deploy_smoke_app", {"compose_yaml": "services: {}"}, "compose_yaml"),
+        ("runtime.compose.deploy_smoke_app", {"image": "nginx:latest"}, "image"),
+        ("runtime.compose.deploy_smoke_app", {"ports": ["80:80"]}, "ports"),
+        ("runtime.compose.deploy_smoke_app", {"volumes": ["/:/host"]}, "volumes"),
+        ("runtime.compose.deploy_smoke_app", {"name": "smoke-app"}, "empty JSON object"),
+    ],
+)
+def test_runtime_job_creation_rejects_unknown_types_and_dangerous_payloads(
+    client: TestClient,
+    db_session: Session,
+    job_type: str,
+    payload: dict[str, object],
+    expected_fragment: str,
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    response = _create_job(
+        client,
+        agent_id=agent.id,
+        job_type=job_type,
+        payload=payload,
+    )
+
+    assert response.status_code == 400
+    assert expected_fragment in response.json()["detail"]
 
 
 def test_list_jobs_returns_newest_first_and_supports_filters(

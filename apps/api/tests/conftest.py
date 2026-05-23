@@ -20,6 +20,8 @@ def _cleanup_database(session: Session) -> None:
     table_names = {
         "agent_join_tokens",
         "agents",
+        "deployment_events",
+        "deployments",
         "job_logs",
         "jobs",
         "node_metric_snapshots",

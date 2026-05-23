@@ -128,6 +128,7 @@ def create_job(
     agent_id: UUID,
     job_type: str,
     payload: dict[str, Any],
+    deployment_id: UUID | None = None,
     created_by: str | None = None,
 ) -> Job:
     validate_job_type(job_type)
@@ -139,6 +140,7 @@ def create_job(
     job = Job(
         agent_id=agent.id,
         node_id=agent.node_id,
+        deployment_id=deployment_id,
         type=job_type,
         status=JOB_STATUS_QUEUED,
         payload_json=payload,

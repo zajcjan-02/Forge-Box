@@ -22,6 +22,11 @@ class Job(Base):
         ForeignKey("nodes.id", ondelete="CASCADE"),
         nullable=False,
     )
+    deployment_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("deployments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     type: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(50), nullable=False)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
@@ -45,6 +50,7 @@ class Job(Base):
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     agent = relationship("Agent", back_populates="jobs")
+    deployment = relationship("Deployment", back_populates="jobs")
     node = relationship("Node", back_populates="jobs")
     logs = relationship(
         "JobLog",

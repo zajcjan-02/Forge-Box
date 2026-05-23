@@ -52,3 +52,12 @@ def test_stage4_job_tables_exist_after_migration(configured_database: str) -> No
 
     assert inspector.has_table("jobs") is True
     assert inspector.has_table("job_logs") is True
+
+
+def test_stage5b_deployment_tables_and_job_link_exist_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    job_columns = {column["name"] for column in inspector.get_columns("jobs")}
+
+    assert inspector.has_table("deployments") is True
+    assert inspector.has_table("deployment_events") is True
+    assert "deployment_id" in job_columns

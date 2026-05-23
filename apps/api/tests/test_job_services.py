@@ -111,6 +111,49 @@ def test_create_job_rejects_unknown_job_type(db_session: Session) -> None:
         )
 
 
+def test_create_job_allows_runtime_capabilities_inspect_without_payload(db_session: Session) -> None:
+    agent, _ = _create_agent(db_session)
+
+    job = create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="runtime.capabilities.inspect",
+        payload={},
+    )
+
+    assert job.type == "runtime.capabilities.inspect"
+    assert job.payload_json == {}
+
+
+@pytest.mark.parametrize(
+    ("job_type", "payload", "expected_fragment"),
+    [
+        ("runtime.shell.exec", {}, "Unsupported job type"),
+        ("runtime.compose.deploy_smoke_app", {"command": "docker run nginx"}, "command"),
+        ("runtime.compose.deploy_smoke_app", {"compose_yaml": "services: {}"}, "compose_yaml"),
+        ("runtime.compose.deploy_smoke_app", {"image": "nginx:latest"}, "image"),
+        ("runtime.compose.deploy_smoke_app", {"ports": ["80:80"]}, "ports"),
+        ("runtime.compose.deploy_smoke_app", {"volumes": ["/:/host"]}, "volumes"),
+        ("runtime.compose.deploy_smoke_app", {"name": "smoke-app"}, "empty JSON object"),
+    ],
+)
+def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(
+    db_session: Session,
+    job_type: str,
+    payload: dict[str, object],
+    expected_fragment: str,
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    with pytest.raises(JobValidationError, match=expected_fragment):
+        create_job(
+            db_session,
+            agent_id=agent.id,
+            job_type=job_type,
+            payload=payload,
+        )
+
+
 def test_list_jobs_returns_newest_first_and_can_filter_by_agent(
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,

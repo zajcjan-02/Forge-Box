@@ -9,11 +9,45 @@ JOB_STATUS_REJECTED = "rejected"
 JOB_TYPE_AGENT_PING = "agent.ping"
 JOB_TYPE_AGENT_COLLECT_METRICS_ONCE = "agent.collect_metrics_once"
 JOB_TYPE_AGENT_SELF_CHECK = "agent.self_check"
+JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT = "runtime.capabilities.inspect"
+JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP = "runtime.compose.deploy_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS = "runtime.compose.list_deployments"
+JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP = "runtime.compose.stop_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP = "runtime.compose.remove_smoke_app"
 
-ALLOWED_JOB_TYPES = {
+AGENT_JOB_TYPES = {
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
     JOB_TYPE_AGENT_SELF_CHECK,
+}
+RUNTIME_JOB_TYPES = {
+    JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
+    JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
+}
+ALLOWED_JOB_TYPES = AGENT_JOB_TYPES | RUNTIME_JOB_TYPES
+BLOCKED_RUNTIME_PAYLOAD_KEYS = {
+    "command",
+    "cmd",
+    "shell",
+    "shell_command",
+    "compose_yaml",
+    "compose_file",
+    "dockerfile",
+    "image",
+    "ports",
+    "volumes",
+    "binds",
+    "environment",
+    "env",
+    "privileged",
+    "network_mode",
+    "host_network",
+    "devices",
+    "cap_add",
+    "cap_drop",
 }
 ALLOWED_JOB_LOG_LEVELS = {"debug", "info", "warning", "error"}
 

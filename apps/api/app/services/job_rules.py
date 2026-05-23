@@ -4,8 +4,10 @@ from typing import Any
 from app.services.job_constants import (
     ALLOWED_JOB_LOG_LEVELS,
     ALLOWED_JOB_TYPES,
+    BLOCKED_RUNTIME_PAYLOAD_KEYS,
     MAX_JOB_LOG_MESSAGE_LENGTH,
     MAX_JOBS_LIMIT,
+    RUNTIME_JOB_TYPES,
 )
 from app.services.job_exceptions import JobValidationError
 
@@ -28,9 +30,31 @@ def validate_job_type(job_type: str) -> None:
         raise JobValidationError("Unsupported job type.")
 
 
+def validate_runtime_job_payload(job_type: str, payload: dict[str, Any]) -> None:
+    if not isinstance(payload, dict):
+        raise JobValidationError("Job payload must be a JSON object.")
+
+    if not payload:
+        return
+
+    blocked_keys = sorted(BLOCKED_RUNTIME_PAYLOAD_KEYS.intersection(payload))
+    if blocked_keys:
+        raise JobValidationError(
+            f"Runtime job payload field '{blocked_keys[0]}' is not allowed in Stage 5A."
+        )
+
+    raise JobValidationError(
+        f"{job_type} payload must be an empty JSON object in Stage 5A."
+    )
+
+
 def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
     if not isinstance(payload, dict):
         raise JobValidationError("Job payload must be a JSON object.")
+
+    if job_type in RUNTIME_JOB_TYPES:
+        validate_runtime_job_payload(job_type, payload)
+        return
 
     if payload:
         raise JobValidationError(f"{job_type} does not accept payload fields in Stage 4.")

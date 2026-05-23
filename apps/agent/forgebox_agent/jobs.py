@@ -7,17 +7,35 @@ from pydantic import BaseModel, Field
 
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
+from forgebox_agent.runtime import FakeRuntimeAdapter, RuntimeActionResult, RuntimeAdapter
 
 LOGGER = logging.getLogger("forgebox_agent.jobs")
 
 JOB_TYPE_AGENT_PING = "agent.ping"
 JOB_TYPE_AGENT_COLLECT_METRICS_ONCE = "agent.collect_metrics_once"
 JOB_TYPE_AGENT_SELF_CHECK = "agent.self_check"
-SUPPORTED_JOB_TYPES = {
+JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT = "runtime.capabilities.inspect"
+JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP = "runtime.compose.deploy_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS = "runtime.compose.list_deployments"
+JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP = "runtime.compose.stop_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP = "runtime.compose.remove_smoke_app"
+AGENT_JOB_TYPES = {
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
     JOB_TYPE_AGENT_SELF_CHECK,
 }
+RUNTIME_JOB_TYPES = {
+    JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
+    JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
+}
+SUPPORTED_JOB_TYPES = AGENT_JOB_TYPES | RUNTIME_JOB_TYPES
+
+
+class RuntimeJobExecutionError(RuntimeError):
+    pass
 
 
 class AgentJob(BaseModel):
@@ -65,11 +83,13 @@ class AgentJobRunner:
         client: AgentJobClient,
         disk_path: str,
         metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
+        runtime_adapter: RuntimeAdapter | None = None,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self.client = client
         self.disk_path = disk_path
         self.metrics_getter = metrics_getter
+        self.runtime_adapter = runtime_adapter or FakeRuntimeAdapter()
         self.logger = logger
 
     def poll_and_process(self, identity: AgentIdentity) -> AgentJob | None:
@@ -104,7 +124,23 @@ class AgentJobRunner:
             return {"message": "metrics submitted"}
         if job.type == JOB_TYPE_AGENT_SELF_CHECK:
             return self._run_self_check(identity)
+        if job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT:
+            return self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
+            return self._execute_runtime_action(self.runtime_adapter.deploy_smoke_app())
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
+            return self._execute_runtime_action(self.runtime_adapter.list_deployments())
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
+            return self._execute_runtime_action(self.runtime_adapter.stop_smoke_app())
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
+            return self._execute_runtime_action(self.runtime_adapter.remove_smoke_app())
         raise ValueError(f"Unsupported job type: {job.type}")
+
+    @staticmethod
+    def _execute_runtime_action(result: RuntimeActionResult) -> dict[str, Any]:
+        if not result.success:
+            raise RuntimeJobExecutionError(result.message)
+        return result.model_dump(mode="json")
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False
