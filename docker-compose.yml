@@ -64,11 +64,14 @@ services:
       FORGEBOX_JOB_POLL_INTERVAL_SECONDS: ${FORGEBOX_JOB_POLL_INTERVAL_SECONDS:-5}
       FORGEBOX_AGENT_DISK_PATH: ${FORGEBOX_AGENT_DISK_PATH:-/}
       FORGEBOX_AGENT_IDENTITY_PATH: ${FORGEBOX_AGENT_IDENTITY_PATH:-/var/lib/forgebox-agent/identity.json}
+      FORGEBOX_ENABLE_DOCKER_COMPOSE_RUNTIME: ${FORGEBOX_ENABLE_DOCKER_COMPOSE_RUNTIME:-true}
+      FORGEBOX_AGENT_RUNTIME_DIR: ${FORGEBOX_AGENT_RUNTIME_DIR:-/var/lib/forgebox-agent/runtime}
     depends_on:
       - api
     volumes:
-      - agent_identity_data:/var/lib/forgebox-agent
+      - /var/run/docker.sock:/var/run/docker.sock
+      - forgebox_agent_state:/var/lib/forgebox-agent
 
 volumes:
   postgres_data:
-  agent_identity_data:
+  forgebox_agent_state:

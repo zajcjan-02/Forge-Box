@@ -290,7 +290,7 @@ def complete_job(
     if job.status not in {JOB_STATUS_DISPATCHED, JOB_STATUS_RUNNING}:
         raise JobConflictError("Job can only be completed from dispatched or running status.")
 
-    return _complete_terminal_job(
+    completed_job = _complete_terminal_job(
         db,
         job=job,
         status=JOB_STATUS_SUCCEEDED,
@@ -299,6 +299,18 @@ def complete_job(
         error_message=None,
         result=result,
     )
+    if completed_job.deployment_id is not None:
+        from app.services.deployments import sync_runtime_job_terminal_state
+
+        sync_runtime_job_terminal_state(
+            db,
+            completed_job,
+            succeeded=True,
+            result=result,
+        )
+        return _get_job_or_raise(db, completed_job.id)
+
+    return completed_job
 
 
 def fail_job(
@@ -314,7 +326,7 @@ def fail_job(
         raise JobConflictError("Job can only fail from dispatched or running status.")
 
     sanitized_error = sanitize_job_text(error_message)
-    return _complete_terminal_job(
+    failed_job = _complete_terminal_job(
         db,
         job=job,
         status=JOB_STATUS_FAILED,
@@ -323,6 +335,18 @@ def fail_job(
         error_message=sanitized_error,
         result=job.result_json,
     )
+    if failed_job.deployment_id is not None:
+        from app.services.deployments import sync_runtime_job_terminal_state
+
+        sync_runtime_job_terminal_state(
+            db,
+            failed_job,
+            succeeded=False,
+            error_message=sanitized_error,
+        )
+        return _get_job_or_raise(db, failed_job.id)
+
+    return failed_job
 
 
 def reject_job(

@@ -7,7 +7,7 @@ from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
 from forgebox_agent.jobs import AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
-from forgebox_agent.runtime import AgentLoopSchedule
+from forgebox_agent.runtime import AgentLoopSchedule, DockerComposeRuntimeAdapter
 from forgebox_agent.system_info import AgentSystemInfo, get_system_info
 
 LOGGER = logging.getLogger("forgebox_agent")
@@ -36,6 +36,10 @@ class ForgeBoxAgentApp:
             client=self.client,
             disk_path=self.settings.forgebox_agent_disk_path,
             metrics_getter=self.metrics_getter,
+            runtime_adapter=DockerComposeRuntimeAdapter(
+                enabled=self.settings.forgebox_enable_docker_compose_runtime,
+                runtime_dir=self.settings.forgebox_agent_runtime_dir,
+            ),
             logger=self.logger,
         )
         self.schedule = AgentLoopSchedule(

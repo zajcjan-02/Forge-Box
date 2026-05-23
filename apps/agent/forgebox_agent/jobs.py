@@ -125,22 +125,40 @@ class AgentJobRunner:
         if job.type == JOB_TYPE_AGENT_SELF_CHECK:
             return self._run_self_check(identity)
         if job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT:
-            return self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
+            capabilities = self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
+            self.client.append_job_log(
+                identity,
+                job.id,
+                "info",
+                (
+                    "Runtime capabilities:"
+                    f" docker_available={capabilities['docker_available']},"
+                    f" compose_available={capabilities['compose_available']},"
+                    f" can_manage={capabilities['can_manage_forgebox_deployments']}"
+                ),
+            )
+            return capabilities
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
-            return self._execute_runtime_action(self.runtime_adapter.deploy_smoke_app())
+            return self._execute_runtime_action(identity, job, self.runtime_adapter.deploy_smoke_app())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
-            return self._execute_runtime_action(self.runtime_adapter.list_deployments())
+            return self._execute_runtime_action(identity, job, self.runtime_adapter.list_deployments())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
-            return self._execute_runtime_action(self.runtime_adapter.stop_smoke_app())
+            return self._execute_runtime_action(identity, job, self.runtime_adapter.stop_smoke_app())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
-            return self._execute_runtime_action(self.runtime_adapter.remove_smoke_app())
+            return self._execute_runtime_action(identity, job, self.runtime_adapter.remove_smoke_app())
         raise ValueError(f"Unsupported job type: {job.type}")
 
-    @staticmethod
-    def _execute_runtime_action(result: RuntimeActionResult) -> dict[str, Any]:
+    def _execute_runtime_action(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        result: RuntimeActionResult,
+    ) -> dict[str, Any]:
+        for message in result.log_messages:
+            self.client.append_job_log(identity, job.id, "info", message)
         if not result.success:
             raise RuntimeJobExecutionError(result.message)
-        return result.model_dump(mode="json")
+        return result.model_dump(mode="json", exclude={"log_messages"})
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

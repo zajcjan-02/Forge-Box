@@ -6,6 +6,7 @@ import pytest
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob, AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot
+from forgebox_agent.runtime import RuntimeActionResult
 
 
 def _identity() -> AgentIdentity:
@@ -319,6 +320,97 @@ def test_runtime_capabilities_inspect_job_completes_with_safe_result() -> None:
     ]
 
 
+def test_runtime_deploy_job_records_adapter_logs_and_safe_result() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_smoke_app",
+                payload={"image": "nginx:latest", "ports": ["9999:80"]},
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for successful runtime deployment")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for allowlisted runtime jobs")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called for runtime deploy job")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            return RuntimeActionResult(
+                success=True,
+                message="Smoke app deployed.",
+                details={
+                    "project_name": "forgebox-smoke-app",
+                    "service_name": "whoami",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                    "url": "http://localhost:18080",
+                },
+                log_messages=[
+                    "Writing hardcoded compose file.",
+                    "Ran command: docker compose -p forgebox-smoke-app -f /var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app/docker-compose.yml up -d",
+                ],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert "Writing hardcoded compose file." in client.logs
+    assert client.completed == [
+        {
+            "success": True,
+            "message": "Smoke app deployed.",
+            "runtime": "docker_compose",
+            "details": {
+                "project_name": "forgebox-smoke-app",
+                "service_name": "whoami",
+                "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                "url": "http://localhost:18080",
+            },
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "job_type",
     [
@@ -328,11 +420,12 @@ def test_runtime_capabilities_inspect_job_completes_with_safe_result() -> None:
         "runtime.compose.remove_smoke_app",
     ],
 )
-def test_runtime_jobs_fail_safely_until_stage5b(job_type: str) -> None:
+def test_runtime_jobs_fail_safely_with_adapter_messages(job_type: str) -> None:
     class StubClient:
         def __init__(self) -> None:
             self.failures: list[str] = []
             self.complete_calls = 0
+            self.logs: list[str] = []
 
         def poll_job(self, identity: AgentIdentity) -> AgentJob:
             return AgentJob(id="job-1", type=job_type, payload={})
@@ -341,6 +434,7 @@ def test_runtime_jobs_fail_safely_until_stage5b(job_type: str) -> None:
             return {"status": "running"}
 
         def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
             return {"message": message}
 
         def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
@@ -360,15 +454,49 @@ def test_runtime_jobs_fail_safely_until_stage5b(job_type: str) -> None:
         def get_system_info(self):
             return {"name": "ForgeBox API"}
 
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def list_deployments(self):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def stop_smoke_app(self):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def remove_smoke_app(self):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
     client = StubClient()
     runner = AgentJobRunner(
         client=client,
         disk_path="/",
         metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
     )
 
     job = runner.poll_and_process(_identity())
 
     assert job is not None
     assert client.complete_calls == 0
-    assert client.failures == ["not implemented in Stage 5A"]
+    assert client.failures == ["Docker Compose runtime is disabled."]
+    assert "Docker Compose runtime is disabled." in client.logs

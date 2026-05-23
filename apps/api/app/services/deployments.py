@@ -13,6 +13,7 @@ from app.services.deployment_constants import (
     DEFAULT_DEPLOYMENTS_LIMIT,
     DEPLOYMENT_EVENT_TYPE_CREATED,
     DEPLOYMENT_EVENT_TYPE_JOB_CREATED,
+    DEPLOYMENT_EVENT_TYPE_RUNTIME_REPORTED,
     DEPLOYMENT_EVENT_TYPE_STATUS_CHANGED,
     DEPLOYMENT_RUNTIME_DOCKER_COMPOSE,
     DEPLOYMENT_STATUS_DEPLOYING,
@@ -334,3 +335,98 @@ def queue_smoke_app_remove_job(db: Session, agent_id: UUID) -> tuple[Deployment,
         deployment.id,
     )
     return _get_deployment_or_raise(db, deployment.id), job
+
+
+def sync_runtime_job_terminal_state(
+    db: Session,
+    job: Job,
+    *,
+    succeeded: bool,
+    result: dict | None = None,
+    error_message: str | None = None,
+) -> Deployment | None:
+    if job.deployment_id is None:
+        return None
+
+    deployment = _get_deployment_or_raise(db, job.deployment_id)
+    now = _utc_now()
+    deployment.last_seen_at = now
+    deployment.updated_at = now
+
+    runtime_metadata: dict[str, object] = {
+        "job_id": str(job.id),
+        "job_type": job.type,
+        "job_status": job.status,
+    }
+    if succeeded and result is not None:
+        runtime_metadata["result"] = {
+            "message": result.get("message"),
+            "runtime": result.get("runtime"),
+            "details": result.get("details", {}),
+        }
+        _apply_runtime_result_to_deployment(deployment, result)
+        deployment.metadata_json = {
+            **(deployment.metadata_json or {}),
+            **sanitize_deployment_metadata({"last_runtime_result": runtime_metadata["result"]}),
+        }
+    elif error_message is not None:
+        runtime_metadata["error_message"] = error_message
+        deployment.metadata_json = {
+            **(deployment.metadata_json or {}),
+            **sanitize_deployment_metadata({"last_runtime_error": error_message}),
+        }
+
+    add_deployment_event(
+        db,
+        deployment.id,
+        "info" if succeeded else "error",
+        DEPLOYMENT_EVENT_TYPE_RUNTIME_REPORTED,
+        f"Runtime job {job.type} {'succeeded' if succeeded else 'failed'}",
+        metadata=runtime_metadata,
+        created_at=now,
+    )
+
+    target_status = _resolve_runtime_job_status(job.type, succeeded)
+    if target_status is not None:
+        deployment.status = target_status
+        deployment.updated_at = now
+        if target_status == DEPLOYMENT_STATUS_REMOVED:
+            deployment.removed_at = now
+        if target_status == DEPLOYMENT_STATUS_FAILED:
+            deployment.removed_at = None
+        add_deployment_event(
+            db,
+            deployment.id,
+            "info" if succeeded else "error",
+            DEPLOYMENT_EVENT_TYPE_STATUS_CHANGED,
+            f"Deployment status changed to {target_status}",
+            metadata={"status": target_status, "job_type": job.type},
+            created_at=now,
+        )
+
+    db.commit()
+    return _get_deployment_or_raise(db, deployment.id)
+
+
+def _apply_runtime_result_to_deployment(deployment: Deployment, result: dict) -> None:
+    details = result.get("details", {})
+    if not isinstance(details, dict):
+        return
+
+    working_directory = details.get("working_directory")
+    if isinstance(working_directory, str):
+        deployment.working_directory = working_directory
+
+    runtime_deployment_id = details.get("runtime_deployment_id")
+    if isinstance(runtime_deployment_id, str):
+        deployment.runtime_deployment_id = runtime_deployment_id
+
+
+def _resolve_runtime_job_status(job_type: str, succeeded: bool) -> str | None:
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
+        return DEPLOYMENT_STATUS_RUNNING if succeeded else DEPLOYMENT_STATUS_FAILED
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
+        return DEPLOYMENT_STATUS_STOPPED if succeeded else None
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
+        return DEPLOYMENT_STATUS_REMOVED if succeeded else DEPLOYMENT_STATUS_FAILED
+    return None

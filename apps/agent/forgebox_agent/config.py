@@ -20,3 +20,5 @@ class AgentSettings(BaseSettings):
     forgebox_job_poll_interval_seconds: int = Field(default=5, ge=1)
     forgebox_agent_disk_path: str = "/"
     forgebox_agent_identity_path: Path = Path("/var/lib/forgebox-agent/identity.json")
+    forgebox_enable_docker_compose_runtime: bool = False
+    forgebox_agent_runtime_dir: Path = Path("/var/lib/forgebox-agent/runtime")

@@ -10,6 +10,7 @@ from forgebox_agent.config import AgentSettings
 from forgebox_agent.identity import AgentIdentity, save_identity
 from forgebox_agent.main import ForgeBoxAgentApp
 from forgebox_agent.metrics import MetricSnapshot
+from forgebox_agent.runtime import DockerComposeRuntimeAdapter
 from forgebox_agent.system_info import AgentSystemInfo
 
 
@@ -30,6 +31,8 @@ def _build_settings(test_dir: Path) -> AgentSettings:
         forgebox_job_poll_interval_seconds=5,
         forgebox_agent_disk_path="/",
         forgebox_agent_identity_path=test_dir / "identity.json",
+        forgebox_enable_docker_compose_runtime=False,
+        forgebox_agent_runtime_dir=test_dir / "runtime",
     )
 
 
@@ -100,6 +103,17 @@ def test_existing_identity_skips_registration_flow() -> None:
         shutil.rmtree(test_dir, ignore_errors=True)
 
     assert identity == existing_identity
+
+
+def test_default_job_runner_uses_docker_compose_runtime_adapter() -> None:
+    test_dir = _make_test_dir("runtime-adapter")
+    settings = _build_settings(test_dir)
+    app = ForgeBoxAgentApp(settings=settings, client=object())  # type: ignore[arg-type]
+
+    try:
+        assert isinstance(app.job_runner.runtime_adapter, DockerComposeRuntimeAdapter)
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
 
 
 def test_agent_retries_registration_failure_without_unhandled_crash() -> None:

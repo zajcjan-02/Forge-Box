@@ -1,0 +1,306 @@
+import inspect
+import shutil
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+
+import pytest
+
+import forgebox_agent.runtime.docker_compose as docker_compose_module
+from forgebox_agent.runtime.docker_compose import (
+    COMMAND_TIMEOUT_SECONDS,
+    DOCKER_COMPOSE_VERSION_COMMAND,
+    DOCKER_SERVER_VERSION_COMMAND,
+    CommandResult,
+    DockerComposeRuntimeAdapter,
+)
+
+
+def _make_test_dir(name: str) -> Path:
+    test_dir = Path.cwd() / ".test-artifacts" / f"{name}-{uuid4()}"
+    test_dir.mkdir(parents=True, exist_ok=False)
+    return test_dir
+
+
+def test_inspect_capabilities_reports_docker_and_compose_versions_when_available() -> None:
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        assert timeout_seconds == COMMAND_TIMEOUT_SECONDS
+        if args == DOCKER_SERVER_VERSION_COMMAND:
+            return CommandResult(args=args, return_code=0, stdout="26.1.4", stderr="")
+        if args == DOCKER_COMPOSE_VERSION_COMMAND:
+            return CommandResult(args=args, return_code=0, stdout="2.29.1", stderr="")
+        raise AssertionError(f"Unexpected command: {args}")
+
+    test_dir = _make_test_dir("inspect-capabilities-available")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        capabilities = adapter.inspect_capabilities()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert capabilities.model_dump(mode="json") == {
+        "docker_available": True,
+        "docker_version": "26.1.4",
+        "compose_available": True,
+        "compose_version": "2.29.1",
+        "runtime": "docker_compose",
+        "can_manage_forgebox_deployments": True,
+    }
+
+
+def test_inspect_capabilities_handles_missing_docker_or_compose() -> None:
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        if args == DOCKER_SERVER_VERSION_COMMAND:
+            return CommandResult(args=args, return_code=None, stdout="", stderr="docker not found", command_not_found=True)
+        if args == DOCKER_COMPOSE_VERSION_COMMAND:
+            return CommandResult(args=args, return_code=1, stdout="", stderr="compose plugin missing")
+        raise AssertionError(f"Unexpected command: {args}")
+
+    test_dir = _make_test_dir("inspect-capabilities-missing")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        capabilities = adapter.inspect_capabilities()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert capabilities.docker_available is False
+    assert capabilities.compose_available is False
+    assert capabilities.can_manage_forgebox_deployments is False
+
+
+def test_deploy_writes_hardcoded_compose_file_and_uses_fixed_command_args() -> None:
+    calls: list[list[str]] = []
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        if args[-1] == "ps":
+            return CommandResult(args=args, return_code=0, stdout="NAME IMAGE COMMAND SERVICE", stderr="")
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    test_dir = _make_test_dir("deploy-smoke-app")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        result = adapter.deploy_smoke_app()
+
+        compose_file = test_dir / "compose" / "forgebox-smoke-app" / "docker-compose.yml"
+        compose_text = compose_file.read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert compose_text == adapter.compose_file_contents
+    assert "traefik/whoami:v1.10" in compose_text
+    assert '"18080:80"' in compose_text
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "-p",
+            "forgebox-smoke-app",
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ],
+        [
+            "docker",
+            "compose",
+            "-p",
+            "forgebox-smoke-app",
+            "-f",
+            str(compose_file),
+            "ps",
+        ],
+    ]
+    assert result.details["project_name"] == "forgebox-smoke-app"
+    assert result.details["service_name"] == "whoami"
+    assert result.details["url"] == "http://localhost:18080"
+
+
+def test_stop_and_remove_use_expected_command_args_and_runtime_dir() -> None:
+    calls: list[list[str]] = []
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    test_dir = _make_test_dir("stop-remove-smoke-app")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+        adapter.compose_project_dir.mkdir(parents=True, exist_ok=True)
+        adapter.compose_file.write_text(adapter.compose_file_contents, encoding="utf-8")
+
+        stop_result = adapter.stop_smoke_app()
+        remove_result = adapter.remove_smoke_app()
+        compose_project_dir_exists = adapter.compose_project_dir.exists()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert stop_result.success is True
+    assert remove_result.success is True
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "-p",
+            "forgebox-smoke-app",
+            "-f",
+            str(adapter.compose_file),
+            "stop",
+        ],
+        [
+            "docker",
+            "compose",
+            "-p",
+            "forgebox-smoke-app",
+            "-f",
+            str(adapter.compose_file),
+            "down",
+        ],
+    ]
+    assert compose_project_dir_exists is False
+
+
+@pytest.mark.parametrize("method_name", ["deploy_smoke_app", "list_deployments", "stop_smoke_app", "remove_smoke_app"])
+def test_runtime_disabled_fails_safely_without_running_commands(method_name: str) -> None:
+    calls: list[list[str]] = []
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    test_dir = _make_test_dir(f"runtime-disabled-{method_name}")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=False,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        result = getattr(adapter, method_name)()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is False
+    assert "Docker Compose runtime is disabled" in result.message
+    assert calls == []
+
+
+def test_runtime_list_returns_empty_when_no_compose_file_exists() -> None:
+    test_dir = _make_test_dir("list-deployments-empty")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(args=args, return_code=0, stdout="", stderr=""),
+        )
+
+        result = adapter.list_deployments()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert result.details == {"project_name": "forgebox-smoke-app", "deployments": []}
+
+
+def test_command_failure_and_timeout_are_handled_safely() -> None:
+    timeout_dir = _make_test_dir("command-timeout")
+    failure_dir = _make_test_dir("command-failure")
+
+    try:
+        timeout_adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=timeout_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(
+                args=args,
+                return_code=None,
+                stdout="",
+                stderr="",
+                timed_out=True,
+            ),
+        )
+        failure_adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=failure_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(
+                args=args,
+                return_code=1,
+                stdout="",
+                stderr="bind: address already in use",
+            ),
+        )
+
+        timeout_result = timeout_adapter.deploy_smoke_app()
+        failure_result = failure_adapter.deploy_smoke_app()
+    finally:
+        shutil.rmtree(timeout_dir, ignore_errors=True)
+        shutil.rmtree(failure_dir, ignore_errors=True)
+
+    assert timeout_result.success is False
+    assert "timed out" in timeout_result.message
+    assert failure_result.success is False
+    assert "address already in use" in failure_result.message
+
+
+def test_run_command_uses_list_args_shell_false_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed: dict[str, object] = {}
+
+    def fake_run(*call_args, **kwargs):
+        observed["args"] = call_args[0]
+        observed["capture_output"] = kwargs["capture_output"]
+        observed["text"] = kwargs["text"]
+        observed["timeout"] = kwargs["timeout"]
+        observed["shell"] = kwargs["shell"]
+        observed["check"] = kwargs["check"]
+
+        class Completed:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        return Completed()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    result = docker_compose_module.run_command(["docker", "compose", "ps"], timeout_seconds=9)
+
+    assert result.succeeded is True
+    assert observed == {
+        "args": ["docker", "compose", "ps"],
+        "capture_output": True,
+        "text": True,
+        "timeout": 9,
+        "shell": False,
+        "check": False,
+    }
+
+
+def test_runtime_source_contains_no_shell_true() -> None:
+    source = inspect.getsource(docker_compose_module)
+
+    assert "shell=True" not in source

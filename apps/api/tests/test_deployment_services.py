@@ -14,9 +14,16 @@ from app.services.deployment_exceptions import (
 from app.services.deployments import (
     add_deployment_event,
     create_pending_smoke_deployment,
+    create_runtime_job_for_agent,
     get_deployment_events,
     list_deployments,
     mark_deployment_status,
+)
+from app.services.jobs import (
+    complete_job,
+    fail_job,
+    mark_job_started,
+    poll_next_job_for_agent,
 )
 from app.services.token_utils import hash_token
 
@@ -165,3 +172,116 @@ def test_deployment_list_returns_newest_first_and_supports_filters(
 def test_missing_deployment_events_raise_not_found(db_session: Session) -> None:
     with pytest.raises(DeploymentNotFoundError):
         get_deployment_events(db_session, uuid4())
+
+
+@pytest.mark.parametrize(
+    ("job_type", "handler", "handler_arg", "expected_status"),
+    [
+        (
+            "runtime.compose.deploy_smoke_app",
+            "complete",
+            {
+                "message": "Smoke app deployed.",
+                "runtime": "docker_compose",
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                    "url": "http://localhost:18080",
+                },
+            },
+            "running",
+        ),
+        ("runtime.compose.deploy_smoke_app", "fail", "port 18080 already in use", "failed"),
+        (
+            "runtime.compose.stop_smoke_app",
+            "complete",
+            {
+                "message": "Smoke app stopped.",
+                "runtime": "docker_compose",
+                "details": {"working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app"},
+            },
+            "stopped",
+        ),
+        (
+            "runtime.compose.remove_smoke_app",
+            "complete",
+            {
+                "message": "Smoke app removed.",
+                "runtime": "docker_compose",
+                "details": {"working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app"},
+            },
+            "removed",
+        ),
+    ],
+)
+def test_runtime_job_terminal_states_update_linked_deployments(
+    db_session: Session,
+    job_type: str,
+    handler: str,
+    handler_arg: dict[str, object] | str,
+    expected_status: str,
+) -> None:
+    agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    job = create_runtime_job_for_agent(db_session, agent.id, job_type, deployment.id)
+
+    poll_next_job_for_agent(db_session, agent_id=agent.id, agent_token=token)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+
+    if handler == "complete":
+        complete_job(
+            db_session,
+            agent_id=agent.id,
+            agent_token=token,
+            job_id=job.id,
+            result=handler_arg if isinstance(handler_arg, dict) else {},
+        )
+    else:
+        fail_job(
+            db_session,
+            agent_id=agent.id,
+            agent_token=token,
+            job_id=job.id,
+            error_message=str(handler_arg),
+        )
+
+    updated_deployment = db_session.get(type(deployment), deployment.id)
+    events = get_deployment_events(db_session, deployment.id)
+
+    assert updated_deployment is not None
+    assert updated_deployment.status == expected_status
+    assert any(event.event_type == "runtime_reported" for event in events)
+    assert any(event.event_type == "status_changed" for event in events)
+
+
+def test_runtime_job_completion_sanitizes_deployment_metadata_and_events(db_session: Session) -> None:
+    agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    job = create_runtime_job_for_agent(db_session, agent.id, "runtime.compose.deploy_smoke_app", deployment.id)
+
+    poll_next_job_for_agent(db_session, agent_id=agent.id, agent_token=token)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    complete_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=job.id,
+        result={
+            "message": "Deployed with fb_agent_secret redacted",
+            "runtime": "docker_compose",
+            "details": {
+                "runtime_deployment_id": "forgebox-smoke-app",
+                "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                "url": "http://localhost:18080",
+                "note": "fb_join_secret should not leak",
+            },
+        },
+    )
+
+    updated_deployment = db_session.get(type(deployment), deployment.id)
+    events = get_deployment_events(db_session, deployment.id)
+
+    assert updated_deployment is not None
+    assert "[redacted-token]" in str(updated_deployment.metadata_json)
+    assert "fb_agent_secret" not in str(updated_deployment.metadata_json)
+    assert "fb_join_secret" not in str(events)
