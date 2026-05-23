@@ -1,0 +1,95 @@
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from forgebox_agent.identity import AgentIdentity
+from forgebox_agent.metrics import MetricSnapshot, collect_metrics
+
+LOGGER = logging.getLogger("forgebox_agent.jobs")
+
+JOB_TYPE_AGENT_PING = "agent.ping"
+JOB_TYPE_AGENT_COLLECT_METRICS_ONCE = "agent.collect_metrics_once"
+JOB_TYPE_AGENT_SELF_CHECK = "agent.self_check"
+SUPPORTED_JOB_TYPES = {
+    JOB_TYPE_AGENT_PING,
+    JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
+    JOB_TYPE_AGENT_SELF_CHECK,
+}
+
+
+class AgentJob(BaseModel):
+    id: str
+    type: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentJobRunner:
+    def __init__(
+        self,
+        *,
+        client: Any,
+        disk_path: str,
+        metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
+        logger: logging.Logger = LOGGER,
+    ) -> None:
+        self.client = client
+        self.disk_path = disk_path
+        self.metrics_getter = metrics_getter
+        self.logger = logger
+
+    def poll_and_process(self, identity: AgentIdentity) -> AgentJob | None:
+        job = self.client.poll_job(identity)
+        if job is None:
+            return None
+
+        if job.type not in SUPPORTED_JOB_TYPES:
+            self.logger.warning("Rejecting unsupported job type %s", job.type)
+            self.client.reject_job(identity, job.id, "unsupported job type")
+            return job
+
+        self.client.start_job(identity, job.id)
+        self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
+
+        try:
+            result = self._execute_job(identity, job)
+        except Exception as exc:
+            self.client.fail_job(identity, job.id, str(exc))
+            self.logger.warning("Job %s failed: %s", job.id, exc)
+            return job
+
+        self.client.complete_job(identity, job.id, result)
+        return job
+
+    def _execute_job(self, identity: AgentIdentity, job: AgentJob) -> dict[str, Any]:
+        if job.type == JOB_TYPE_AGENT_PING:
+            return {"message": "pong"}
+        if job.type == JOB_TYPE_AGENT_COLLECT_METRICS_ONCE:
+            metrics = self.metrics_getter(self.disk_path)
+            self.client.submit_metrics(identity, metrics)
+            return {"message": "metrics submitted"}
+        if job.type == JOB_TYPE_AGENT_SELF_CHECK:
+            return self._run_self_check(identity)
+        raise ValueError(f"Unsupported job type: {job.type}")
+
+    def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
+        api_reachable = False
+        try:
+            self.client.get_system_info()
+            api_reachable = True
+        except Exception:
+            api_reachable = False
+
+        metrics_collector_available = False
+        try:
+            self.metrics_getter(self.disk_path)
+            metrics_collector_available = True
+        except Exception:
+            metrics_collector_available = False
+
+        return {
+            "identity_loaded": bool(identity.agent_id and identity.node_id and identity.agent_token),
+            "api_reachable": api_reachable,
+            "metrics_collector_available": metrics_collector_available,
+        }

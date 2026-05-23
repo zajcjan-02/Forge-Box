@@ -1,0 +1,79 @@
+import { render, screen } from "@testing-library/react";
+import { vi } from "vitest";
+
+vi.mock("../lib/api", () => ({
+  getJobs: vi.fn(async () => []),
+  getJob: vi.fn(async () => ({
+    id: "job-1",
+    agent_id: "11111111-1111-1111-1111-111111111111",
+    agent_name: "simulated-agent",
+    node_id: "22222222-2222-2222-2222-222222222222",
+    node_name: "simulated-agent-node",
+    type: "agent.self_check",
+    status: "failed",
+    payload: {},
+    result: null,
+    error_message: "metrics collector unavailable",
+    created_at: "2026-05-23T12:00:00Z",
+    updated_at: "2026-05-23T12:00:02Z",
+    dispatched_at: "2026-05-23T12:00:01Z",
+    started_at: "2026-05-23T12:00:02Z",
+    completed_at: "2026-05-23T12:00:03Z",
+    cancelled_at: null,
+  })),
+  getJobLogs: vi.fn(async () => [
+    {
+      id: "log-1",
+      job_id: "job-1",
+      level: "info",
+      message: "Job queued",
+      created_at: "2026-05-23T12:00:00Z",
+    },
+    {
+      id: "log-2",
+      job_id: "job-1",
+      level: "error",
+      message: "metrics collector unavailable",
+      created_at: "2026-05-23T12:00:03Z",
+    },
+  ]),
+  getAgents: vi.fn(async () => []),
+  getAgent: vi.fn(async () => null),
+  getNodes: vi.fn(async () => []),
+  getNode: vi.fn(async () => null),
+  getLatestNodeMetrics: vi.fn(async () => null),
+  getRecentNodeMetrics: vi.fn(async () => []),
+  fetchSystemInfo: vi.fn(async () => null),
+}));
+
+import JobDetailPage from "../app/jobs/[id]/page";
+
+
+describe("JobDetailPage", () => {
+  it("renders job detail, logs, and safe fields only", async () => {
+    const page = await JobDetailPage({
+      params: Promise.resolve({ id: "job-1" }),
+    });
+
+    render(page);
+
+    expect(screen.getByRole("heading", { name: "Job job-1" })).toBeInTheDocument();
+    expect(screen.getByText("Status: failed")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "simulated-agent" })).toHaveAttribute(
+      "href",
+      "/agents/11111111-1111-1111-1111-111111111111",
+    );
+    expect(screen.getByRole("link", { name: "simulated-agent-node" })).toHaveAttribute(
+      "href",
+      "/nodes/22222222-2222-2222-2222-222222222222",
+    );
+    expect(screen.getByText("Payload")).toBeInTheDocument();
+    expect(screen.getByText("Result")).toBeInTheDocument();
+    expect(screen.getByText("Error: metrics collector unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Logs")).toBeInTheDocument();
+    expect(screen.getByText("Job queued")).toBeInTheDocument();
+    expect(screen.getByText("metrics collector unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("fb_agent_registered")).not.toBeInTheDocument();
+    expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
+  });
+});
