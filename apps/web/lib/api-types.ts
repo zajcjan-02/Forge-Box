@@ -154,3 +154,37 @@ export type RuntimeDeploymentJobResponse = {
   deployment: DeploymentRecord;
   job: JobRecord;
 };
+
+export type AppTemplatePortRecord = {
+  name: string;
+  container_port: number;
+  host_port: number;
+  protocol: string;
+};
+
+export type AppTemplateRequirementsRecord = {
+  docker: boolean;
+  compose: boolean;
+  minimum_memory_mb: number;
+};
+
+export type AppTemplateListItem = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  runtime: string;
+  category: string;
+  is_builtin: boolean;
+  is_deployable: boolean;
+};
+
+export type AppTemplateRecord = AppTemplateListItem & {
+  requires: AppTemplateRequirementsRecord;
+  default_ports: AppTemplatePortRecord[];
+};
+
+export type AppTemplateDeployResponse = {
+  deployment: DeploymentRecord;
+  job: JobRecord;
+};

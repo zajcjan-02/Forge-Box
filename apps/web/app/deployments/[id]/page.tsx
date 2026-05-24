@@ -21,6 +21,7 @@ type DeploymentDetailPageProps = {
 
 const STOPPABLE_STATUSES = new Set(["pending", "deploying", "running", "failed", "unknown"]);
 const REMOVABLE_STATUSES = new Set(["pending", "deploying", "running", "stopped", "failed", "unknown"]);
+const SMOKE_DEPLOYMENT_NAME = "forgebox-smoke-app";
 
 export default async function DeploymentDetailPage({ params }: DeploymentDetailPageProps) {
   const { id } = await params;
@@ -42,8 +43,9 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     getDeploymentJobs(id),
   ]);
   const actions: RuntimeActionButtonConfig[] = [];
+  const isSmokeDeployment = deployment.name === SMOKE_DEPLOYMENT_NAME;
 
-  if (STOPPABLE_STATUSES.has(deployment.status)) {
+  if (isSmokeDeployment && STOPPABLE_STATUSES.has(deployment.status)) {
     actions.push({
       action: "stop" as const,
       label: "Stop smoke app",
@@ -51,7 +53,7 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     });
   }
 
-  if (REMOVABLE_STATUSES.has(deployment.status)) {
+  if (isSmokeDeployment && REMOVABLE_STATUSES.has(deployment.status)) {
     actions.push({
       action: "remove" as const,
       label: "Remove smoke app",
@@ -63,7 +65,7 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     <div className="space-y-6">
       <PageHeader
         title={deployment.name}
-        description="Deployment overview, runtime metadata, linked jobs, and event history for the smoke app vertical slice."
+        description="Deployment overview, runtime metadata, linked jobs, and event history for the current deployment record."
         actions={
           <Link href="/deployments" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
             Back to deployments
@@ -136,9 +138,9 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
             </div>
           </dl>
         </Card>
-        <Card title="Actions" description="Existing deployment lifecycle actions already provided by Stage 5.">
+        <Card title="Actions" description="Only the Stage 5 smoke deployment currently has stop and remove actions.">
           {actions.length === 0 ? (
-            <EmptyState title="No actions available for the current deployment state." />
+            <EmptyState title="No actions available for this deployment." />
           ) : (
             <RuntimeActionButtons agentId={deployment.agent_id} actions={actions} />
           )}

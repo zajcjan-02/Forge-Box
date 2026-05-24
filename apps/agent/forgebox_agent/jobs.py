@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
 from forgebox_agent.runtime import FakeRuntimeAdapter, RuntimeActionResult, RuntimeAdapter
+from forgebox_agent.templates import get_template, validate_template_deployment_name
 
 LOGGER = logging.getLogger("forgebox_agent.jobs")
 
@@ -16,6 +17,7 @@ JOB_TYPE_AGENT_COLLECT_METRICS_ONCE = "agent.collect_metrics_once"
 JOB_TYPE_AGENT_SELF_CHECK = "agent.self_check"
 JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT = "runtime.capabilities.inspect"
 JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP = "runtime.compose.deploy_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE = "runtime.compose.deploy_template"
 JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS = "runtime.compose.list_deployments"
 JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP = "runtime.compose.stop_smoke_app"
 JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP = "runtime.compose.remove_smoke_app"
@@ -27,6 +29,7 @@ AGENT_JOB_TYPES = {
 RUNTIME_JOB_TYPES = {
     JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
     JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
@@ -102,6 +105,13 @@ class AgentJobRunner:
             self.client.reject_job(identity, job.id, "unsupported job type")
             return job
 
+        try:
+            self._validate_job(job)
+        except ValueError as exc:
+            self.logger.warning("Rejecting invalid job %s: %s", job.id, exc)
+            self.client.reject_job(identity, job.id, str(exc))
+            return job
+
         self.client.start_job(identity, job.id)
         self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
 
@@ -140,6 +150,20 @@ class AgentJobRunner:
             return capabilities
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.deploy_smoke_app())
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+            template_id = str(job.payload["template_id"]).strip()
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            self.client.append_job_log(
+                identity,
+                job.id,
+                "info",
+                f"Deploying built-in template {template_id} as {deployment_name}",
+            )
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.deploy_template(template_id, deployment_name),
+            )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.list_deployments())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
@@ -180,3 +204,47 @@ class AgentJobRunner:
             "api_reachable": api_reachable,
             "metrics_collector_available": metrics_collector_available,
         }
+
+    def _validate_job(self, job: AgentJob) -> None:
+        if job.type in AGENT_JOB_TYPES and job.payload:
+            raise ValueError(f"{job.type} does not accept payload fields.")
+
+        if job.type in {
+            JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
+            JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
+            JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
+            JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
+            JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
+        } and job.payload:
+            raise ValueError(f"{job.type} does not accept payload fields.")
+
+        if job.type != JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+            return
+
+        allowed_keys = {"template_id", "deployment_name", "deployment_id"}
+        unknown_keys = sorted(set(job.payload) - allowed_keys)
+        if unknown_keys:
+            raise ValueError(
+                f"runtime.compose.deploy_template payload field '{unknown_keys[0]}' is not allowed."
+            )
+
+        missing_keys = [key for key in ("template_id", "deployment_name") if key not in job.payload]
+        if missing_keys:
+            raise ValueError(
+                f"runtime.compose.deploy_template payload field '{missing_keys[0]}' is required."
+            )
+
+        template_id = job.payload.get("template_id")
+        if not isinstance(template_id, str) or not template_id.strip():
+            raise ValueError("template_id must be a non-empty string.")
+        if get_template(template_id.strip()) is None:
+            raise ValueError("Unknown app template.")
+
+        deployment_name = job.payload.get("deployment_name")
+        if not isinstance(deployment_name, str):
+            raise ValueError("deployment_name must be a string.")
+        validate_template_deployment_name(deployment_name)
+
+        deployment_id = job.payload.get("deployment_id")
+        if deployment_id is not None and not isinstance(deployment_id, str):
+            raise ValueError("deployment_id must be a string when provided.")

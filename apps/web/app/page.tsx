@@ -12,10 +12,15 @@ export default async function HomePage() {
     <div className="space-y-6">
       <PageHeader
         title="ForgeBox"
-        description="Stage 6 infrastructure dashboard shell for nodes, agents, jobs, and smoke deployments. The product behavior is unchanged; the frontend is now structured like an operator-facing console."
+        description="Stage 7 adds a curated built-in app template catalog while preserving the existing operator dashboard for nodes, agents, jobs, and deployments."
       />
-      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         {[
+          {
+            href: "/app-templates",
+            title: "App Templates",
+            description: "Browse curated built-in templates that agents can render locally through the allowlisted runtime.",
+          },
           {
             href: "/nodes",
             title: "Nodes",
@@ -34,7 +39,7 @@ export default async function HomePage() {
           {
             href: "/deployments",
             title: "Deployments",
-            description: "Follow the smoke deployment lifecycle, runtime metadata, jobs, and events.",
+            description: "Follow smoke and template deployment lifecycles, runtime metadata, jobs, and events.",
           },
         ].map((item) => (
           <Card key={item.href} className="h-full">

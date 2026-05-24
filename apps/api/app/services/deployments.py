@@ -44,6 +44,7 @@ from app.services.job_constants import (
     JOB_STATUS_SUCCEEDED,
     JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
     JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
@@ -451,7 +452,7 @@ def _apply_runtime_result_to_deployment(deployment: Deployment, result: dict) ->
 
 
 def _resolve_runtime_job_status(job_type: str, succeeded: bool) -> str | None:
-    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
+    if job_type in {JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP, JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE}:
         return DEPLOYMENT_STATUS_RUNNING if succeeded else DEPLOYMENT_STATUS_FAILED
     if job_type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
         return DEPLOYMENT_STATUS_STOPPED if succeeded else None

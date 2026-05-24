@@ -28,6 +28,7 @@ from app.services.jobs import (
     poll_next_job_for_agent,
     reject_job,
 )
+from app.services.app_templates import create_template_deployment_job
 from app.services.token_utils import hash_token
 
 
@@ -125,6 +126,37 @@ def test_create_job_allows_runtime_capabilities_inspect_without_payload(db_sessi
     assert job.payload_json == {}
 
 
+def test_create_job_accepts_template_deploy_payload_and_links_existing_deployment(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+
+    job = create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="runtime.compose.deploy_template",
+        payload={
+            "template_id": "whoami",
+            "deployment_name": "whoami-demo",
+            "deployment_id": str(deployment.id),
+        },
+    )
+
+    assert job.type == "runtime.compose.deploy_template"
+    assert job.deployment_id == deployment.id
+    assert job.payload_json == {
+        "template_id": "whoami",
+        "deployment_name": "whoami-demo",
+        "deployment_id": str(deployment.id),
+    }
+
+
 @pytest.mark.parametrize(
     ("job_type", "payload", "expected_fragment"),
     [
@@ -135,6 +167,9 @@ def test_create_job_allows_runtime_capabilities_inspect_without_payload(db_sessi
         ("runtime.compose.deploy_smoke_app", {"ports": ["80:80"]}, "ports"),
         ("runtime.compose.deploy_smoke_app", {"volumes": ["/:/host"]}, "volumes"),
         ("runtime.compose.deploy_smoke_app", {"name": "smoke-app"}, "empty JSON object"),
+        ("runtime.compose.deploy_template", {"image": "nginx:latest"}, "image"),
+        ("runtime.compose.deploy_template", {"template_id": "whoami"}, "deployment_name"),
+        ("runtime.compose.deploy_template", {"template_id": "whoami", "deployment_name": "Bad_Name"}, "match"),
     ],
 )
 def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(
@@ -151,6 +186,35 @@ def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(
             agent_id=agent.id,
             job_type=job_type,
             payload=payload,
+        )
+
+
+def test_create_job_rejects_unknown_template_and_invalid_template_deployment_reference(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    with pytest.raises(JobValidationError, match="Unknown app template"):
+        create_job(
+            db_session,
+            agent_id=agent.id,
+            job_type="runtime.compose.deploy_template",
+            payload={
+                "template_id": "missing-template",
+                "deployment_name": "whoami-demo",
+            },
+        )
+
+    with pytest.raises(JobValidationError, match="existing deployment"):
+        create_job(
+            db_session,
+            agent_id=agent.id,
+            job_type="runtime.compose.deploy_template",
+            payload={
+                "template_id": "whoami",
+                "deployment_name": "whoami-demo",
+                "deployment_id": str(uuid4()),
+            },
         )
 
 

@@ -20,12 +20,17 @@ describe("HomePage", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Stage 6 infrastructure dashboard shell/i),
+      screen.getByText(/Stage 7 adds a curated built-in app template catalog/i),
     ).toBeInTheDocument();
+    expect(screen.getByText("App Templates")).toBeInTheDocument();
     expect(screen.getByText("Nodes")).toBeInTheDocument();
     expect(screen.getByText("Agents")).toBeInTheDocument();
     expect(screen.getByText("Jobs")).toBeInTheDocument();
     expect(screen.getByText("Deployments")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View app templates" })).toHaveAttribute(
+      "href",
+      "/app-templates",
+    );
     expect(screen.getByRole("link", { name: "View nodes" })).toHaveAttribute("href", "/nodes");
     expect(screen.getByRole("link", { name: "View agents" })).toHaveAttribute("href", "/agents");
     expect(screen.getByRole("link", { name: "View jobs" })).toHaveAttribute("href", "/jobs");

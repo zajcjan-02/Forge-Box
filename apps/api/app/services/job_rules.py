@@ -1,10 +1,12 @@
 import re
 from typing import Any
 
+from app.templates.rules import validate_template_deployment_name
 from app.services.job_constants import (
     ALLOWED_JOB_LOG_LEVELS,
     ALLOWED_JOB_TYPES,
     BLOCKED_RUNTIME_PAYLOAD_KEYS,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     MAX_JOB_LOG_MESSAGE_LENGTH,
     MAX_JOBS_LIMIT,
     RUNTIME_JOB_TYPES,
@@ -34,14 +36,18 @@ def validate_runtime_job_payload(job_type: str, payload: dict[str, Any]) -> None
     if not isinstance(payload, dict):
         raise JobValidationError("Job payload must be a JSON object.")
 
-    if not payload:
-        return
-
     blocked_keys = sorted(BLOCKED_RUNTIME_PAYLOAD_KEYS.intersection(payload))
     if blocked_keys:
         raise JobValidationError(
             f"Runtime job payload field '{blocked_keys[0]}' is not allowed in Stage 5A."
         )
+
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+        _validate_template_deploy_payload(payload)
+        return
+
+    if not payload:
+        return
 
     raise JobValidationError(
         f"{job_type} payload must be an empty JSON object in Stage 5A."
@@ -63,3 +69,34 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
 def validate_job_log_level(level: str) -> None:
     if level not in ALLOWED_JOB_LOG_LEVELS:
         raise JobValidationError("Unsupported job log level.")
+
+
+def _validate_template_deploy_payload(payload: dict[str, Any]) -> None:
+    allowed_keys = {"template_id", "deployment_name", "deployment_id"}
+    unknown_keys = sorted(set(payload) - allowed_keys)
+    if unknown_keys:
+        raise JobValidationError(
+            f"runtime.compose.deploy_template payload field '{unknown_keys[0]}' is not allowed."
+        )
+
+    missing_keys = [key for key in ("template_id", "deployment_name") if key not in payload]
+    if missing_keys:
+        raise JobValidationError(
+            f"runtime.compose.deploy_template payload field '{missing_keys[0]}' is required."
+        )
+
+    template_id = payload.get("template_id")
+    if not isinstance(template_id, str) or not template_id.strip():
+        raise JobValidationError("template_id must be a non-empty string.")
+
+    deployment_name = payload.get("deployment_name")
+    if not isinstance(deployment_name, str):
+        raise JobValidationError("deployment_name must be a string.")
+    try:
+        validate_template_deployment_name(deployment_name)
+    except ValueError as exc:
+        raise JobValidationError(str(exc)) from exc
+
+    deployment_id = payload.get("deployment_id")
+    if deployment_id is not None and not isinstance(deployment_id, str):
+        raise JobValidationError("deployment_id must be a string when provided.")

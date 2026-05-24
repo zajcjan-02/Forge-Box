@@ -8,6 +8,9 @@ import {
 } from "./api-client";
 import type {
   AgentRecord,
+  AppTemplateDeployResponse,
+  AppTemplateListItem,
+  AppTemplateRecord,
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
@@ -25,6 +28,9 @@ import type {
 
 export type {
   AgentRecord,
+  AppTemplateDeployResponse,
+  AppTemplateListItem,
+  AppTemplateRecord,
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
@@ -65,6 +71,31 @@ export async function getRecentNodeMetrics(
 
 export async function getAgents(): Promise<AgentRecord[]> {
   return fetchCollection<AgentRecord>("/api/v1/agents");
+}
+
+export async function getAppTemplates(): Promise<AppTemplateListItem[]> {
+  return fetchCollection<AppTemplateListItem>("/api/v1/app-templates");
+}
+
+export async function getAppTemplate(templateId: string): Promise<AppTemplateRecord | null> {
+  return fetchResource<AppTemplateRecord>(`/api/v1/app-templates/${templateId}`);
+}
+
+export async function deployAppTemplate(
+  templateId: string,
+  agentId: string,
+  deploymentName: string,
+) {
+  return requestJson<AppTemplateDeployResponse>(`/api/v1/app-templates/${templateId}/deploy`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      agent_id: agentId,
+      deployment_name: deploymentName,
+    }),
+  });
 }
 
 export async function getAgent(id: string): Promise<AgentRecord | null> {

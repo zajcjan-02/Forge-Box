@@ -1,6 +1,7 @@
 from fastapi import HTTPException, status
 
 from app.services.agents import AgentAuthenticationError, AgentNotFoundError
+from app.services.app_template_exceptions import AppTemplateNotFoundError, AppTemplateValidationError
 from app.services.deployment_exceptions import (
     DeploymentConflictError,
     DeploymentNotFoundError,
@@ -15,7 +16,7 @@ from app.services.job_exceptions import (
 
 
 def raise_job_api_error(exc: Exception) -> None:
-    if isinstance(exc, (AgentNotFoundError, JobNotFoundError, DeploymentNotFoundError)):
+    if isinstance(exc, (AgentNotFoundError, JobNotFoundError, DeploymentNotFoundError, AppTemplateNotFoundError)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if isinstance(exc, AgentAuthenticationError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
@@ -23,6 +24,6 @@ def raise_job_api_error(exc: Exception) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     if isinstance(exc, (JobConflictError, DeploymentConflictError)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if isinstance(exc, (JobValidationError, DeploymentValidationError)):
+    if isinstance(exc, (JobValidationError, DeploymentValidationError, AppTemplateValidationError)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     raise exc

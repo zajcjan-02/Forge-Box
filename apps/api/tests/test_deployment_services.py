@@ -19,6 +19,7 @@ from app.services.deployments import (
     list_deployments,
     mark_deployment_status,
 )
+from app.services.app_templates import create_template_deployment_job
 from app.services.jobs import (
     complete_job,
     fail_job,
@@ -191,7 +192,24 @@ def test_missing_deployment_events_raise_not_found(db_session: Session) -> None:
             },
             "running",
         ),
+        (
+            "runtime.compose.deploy_template",
+            "complete",
+            {
+                "message": "Template deployed.",
+                "runtime": "docker_compose",
+                "details": {
+                    "template_id": "whoami",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                    "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                },
+            },
+            "running",
+        ),
         ("runtime.compose.deploy_smoke_app", "fail", "port 18080 already in use", "failed"),
+        ("runtime.compose.deploy_template", "fail", "port 18081 already in use", "failed"),
         (
             "runtime.compose.stop_smoke_app",
             "complete",
@@ -222,8 +240,16 @@ def test_runtime_job_terminal_states_update_linked_deployments(
     expected_status: str,
 ) -> None:
     agent, token = _create_agent(db_session)
-    deployment = create_pending_smoke_deployment(db_session, agent.id)
-    job = create_runtime_job_for_agent(db_session, agent.id, job_type, deployment.id)
+    if job_type == "runtime.compose.deploy_template":
+        deployment, job = create_template_deployment_job(
+            db_session,
+            template_id="whoami",
+            agent_id=agent.id,
+            deployment_name="whoami-demo",
+        )
+    else:
+        deployment = create_pending_smoke_deployment(db_session, agent.id)
+        job = create_runtime_job_for_agent(db_session, agent.id, job_type, deployment.id)
 
     poll_next_job_for_agent(db_session, agent_id=agent.id, agent_token=token)
     mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)

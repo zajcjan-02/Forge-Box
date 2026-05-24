@@ -330,7 +330,7 @@ def test_runtime_deploy_job_records_adapter_logs_and_safe_result() -> None:
             return AgentJob(
                 id="job-1",
                 type="runtime.compose.deploy_smoke_app",
-                payload={"image": "nginx:latest", "ports": ["9999:80"]},
+                payload={},
             )
 
         def start_job(self, identity: AgentIdentity, job_id: str):
@@ -500,3 +500,264 @@ def test_runtime_jobs_fail_safely_with_adapter_messages(job_type: str) -> None:
     assert client.complete_calls == 0
     assert client.failures == ["Docker Compose runtime is disabled."]
     assert "Docker Compose runtime is disabled." in client.logs
+
+
+def test_template_deploy_job_rejects_unknown_template_before_start() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.start_calls = 0
+            self.rejections: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_template",
+                payload={"template_id": "missing-template", "deployment_name": "whoami-demo"},
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.start_calls += 1
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for rejected jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for rejected jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            self.rejections.append(reason)
+            return {"status": "rejected"}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(client=client, disk_path="/", metrics_getter=lambda disk_path: _metrics())
+
+    runner.poll_and_process(_identity())
+
+    assert client.start_calls == 0
+    assert client.rejections == ["Unknown app template."]
+
+
+def test_template_deploy_job_rejects_unsafe_payload_keys_before_start() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.start_calls = 0
+            self.rejections: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_template",
+                payload={
+                    "template_id": "whoami",
+                    "deployment_name": "whoami-demo",
+                    "image": "nginx:latest",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.start_calls += 1
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for rejected jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for rejected jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            self.rejections.append(reason)
+            return {"status": "rejected"}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(client=client, disk_path="/", metrics_getter=lambda disk_path: _metrics())
+
+    runner.poll_and_process(_identity())
+
+    assert client.start_calls == 0
+    assert client.rejections == ["runtime.compose.deploy_template payload field 'image' is not allowed."]
+
+
+def test_template_deploy_job_completes_with_safe_result() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_template",
+                payload={"template_id": "whoami", "deployment_name": "whoami-demo"},
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for successful template deploys")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for valid template deploys")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            raise AssertionError("deploy_smoke_app should not be called")
+
+        def deploy_template(self, template_id: str, deployment_name: str):
+            assert template_id == "whoami"
+            assert deployment_name == "whoami-demo"
+            return RuntimeActionResult(
+                success=True,
+                message="Template Whoami deployed.",
+                details={
+                    "template_id": "whoami",
+                    "deployment_name": "whoami-demo",
+                    "project_name": "whoami-demo",
+                    "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                },
+                log_messages=["Rendering trusted template whoami."],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert "Deploying built-in template whoami as whoami-demo" in client.logs
+    assert "Rendering trusted template whoami." in client.logs
+    assert client.completed == [
+        {
+            "success": True,
+            "message": "Template Whoami deployed.",
+            "runtime": "docker_compose",
+            "details": {
+                "template_id": "whoami",
+                "deployment_name": "whoami-demo",
+                "project_name": "whoami-demo",
+                "ports": [{"name": "http", "url": "http://localhost:18081"}],
+            },
+        }
+    ]
+
+
+def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.failures: list[str] = []
+            self.logs: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_template",
+                payload={"template_id": "whoami", "deployment_name": "whoami-demo"},
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for failed template deploys")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for valid template deploys")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            raise AssertionError("deploy_smoke_app should not be called")
+
+        def deploy_template(self, template_id: str, deployment_name: str):
+            return RuntimeActionResult(
+                success=False,
+                message="Template deploy failed. bind: address already in use",
+                log_messages=["stderr: bind: address already in use"],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert "stderr: bind: address already in use" in client.logs
+    assert client.failures == ["Template deploy failed. bind: address already in use"]

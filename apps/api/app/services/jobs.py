@@ -6,8 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.agent import Agent
+from app.models.deployment import Deployment
 from app.models.job import Job
 from app.models.job_log import JobLog
+from app.templates.registry import get_app_template
 from app.services.agents import AgentNotFoundError, authenticate_agent
 from app.services.job_constants import (
     DEFAULT_JOBS_LIMIT,
@@ -21,6 +23,7 @@ from app.services.job_constants import (
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
+    JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     TERMINAL_JOB_STATUSES,
 )
 from app.services.job_exceptions import JobAccessError, JobConflictError, JobNotFoundError, JobValidationError
@@ -135,12 +138,19 @@ def create_job(
     validate_job_payload(job_type, payload)
 
     agent = _get_agent_with_node(db, agent_id)
+    linked_deployment_id = _resolve_linked_deployment_id(
+        db,
+        agent=agent,
+        job_type=job_type,
+        payload=payload,
+        deployment_id=deployment_id,
+    )
 
     now = _utc_now()
     job = Job(
         agent_id=agent.id,
         node_id=agent.node_id,
-        deployment_id=deployment_id,
+        deployment_id=linked_deployment_id,
         type=job_type,
         status=JOB_STATUS_QUEUED,
         payload_json=payload,
@@ -371,3 +381,40 @@ def reject_job(
         error_message=sanitized_reason,
         result=job.result_json,
     )
+
+
+def _resolve_linked_deployment_id(
+    db: Session,
+    *,
+    agent: Agent,
+    job_type: str,
+    payload: dict[str, Any],
+    deployment_id: UUID | None,
+) -> UUID | None:
+    payload_deployment_id = None
+
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+        template_id = str(payload.get("template_id", "")).strip()
+        if get_app_template(template_id) is None:
+            raise JobValidationError("Unknown app template.")
+
+        raw_payload_deployment_id = payload.get("deployment_id")
+        if raw_payload_deployment_id is not None:
+            try:
+                payload_deployment_id = UUID(raw_payload_deployment_id)
+            except (TypeError, ValueError) as exc:
+                raise JobValidationError("deployment_id must be a valid UUID.") from exc
+
+    if deployment_id is not None and payload_deployment_id is not None and deployment_id != payload_deployment_id:
+        raise JobValidationError("deployment_id must match the linked deployment.")
+
+    linked_deployment_id = payload_deployment_id or deployment_id
+    if linked_deployment_id is None:
+        return None
+
+    deployment = db.scalar(select(Deployment).where(Deployment.id == linked_deployment_id))
+    if deployment is None:
+        raise JobValidationError("deployment_id must refer to an existing deployment.")
+    if deployment.agent_id != agent.id or deployment.node_id != agent.node_id:
+        raise JobValidationError("deployment_id must belong to the target agent.")
+    return linked_deployment_id

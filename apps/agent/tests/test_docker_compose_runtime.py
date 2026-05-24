@@ -135,6 +135,62 @@ def test_deploy_writes_hardcoded_compose_file_and_uses_fixed_command_args() -> N
     assert result.details["url"] == "http://localhost:18080"
 
 
+def test_deploy_template_writes_compose_under_runtime_dir_and_uses_allowlisted_args() -> None:
+    calls: list[list[str]] = []
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        if args[-1] == "ps":
+            return CommandResult(args=args, return_code=0, stdout="NAME IMAGE COMMAND SERVICE", stderr="")
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    test_dir = _make_test_dir("deploy-template")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        result = adapter.deploy_template("whoami", "whoami-demo")
+
+        compose_file = test_dir / "compose" / "whoami-demo" / "docker-compose.yml"
+        compose_text = compose_file.read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert "traefik/whoami:v1.10" in compose_text
+    assert '"18081:80"' in compose_text
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "-p",
+            "whoami-demo",
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ],
+        [
+            "docker",
+            "compose",
+            "-p",
+            "whoami-demo",
+            "-f",
+            str(compose_file),
+            "ps",
+        ],
+    ]
+    assert result.details["template_id"] == "whoami"
+    assert result.details["deployment_name"] == "whoami-demo"
+    assert result.details["project_name"] == "whoami-demo"
+    assert result.details["runtime_deployment_id"] == "whoami-demo"
+    assert result.details["ports"] == [{"name": "http", "url": "http://localhost:18081"}]
+
+
 def test_stop_and_remove_use_expected_command_args_and_runtime_dir() -> None:
     calls: list[list[str]] = []
 
@@ -265,6 +321,32 @@ def test_command_failure_and_timeout_are_handled_safely() -> None:
     assert "timed out" in timeout_result.message
     assert failure_result.success is False
     assert "address already in use" in failure_result.message
+
+
+def test_deploy_template_rejects_unknown_template_and_invalid_name() -> None:
+    test_dir = _make_test_dir("deploy-template-rejections")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(
+                args=args,
+                return_code=0,
+                stdout="",
+                stderr="",
+            ),
+        )
+
+        unknown_result = adapter.deploy_template("missing-template", "whoami-demo")
+        invalid_name_result = adapter.deploy_template("whoami", "../bad")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert unknown_result.success is False
+    assert unknown_result.message == "Unknown app template."
+    assert invalid_name_result.success is False
+    assert "deployment_name must match" in invalid_name_result.message
 
 
 def test_run_command_uses_list_args_shell_false_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,6 +9,12 @@ from forgebox_agent.runtime.types import (
     RuntimeActionResult,
     RuntimeCapabilities,
 )
+from forgebox_agent.templates import (
+    get_template,
+    render_compose_for_template,
+    template_result_ports,
+    validate_template_deployment_name,
+)
 
 SMOKE_PROJECT_NAME = "forgebox-smoke-app"
 SMOKE_SERVICE_NAME = "whoami"
@@ -86,11 +92,11 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
 
     @property
     def compose_project_dir(self) -> Path:
-        return self.runtime_dir / "compose" / SMOKE_PROJECT_NAME
+        return self._compose_project_dir_for(SMOKE_PROJECT_NAME)
 
     @property
     def compose_file(self) -> Path:
-        return self.compose_project_dir / "docker-compose.yml"
+        return self._compose_file_for(SMOKE_PROJECT_NAME)
 
     @property
     def compose_file_contents(self) -> str:
@@ -125,7 +131,7 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         if not self.enabled:
             return self._disabled_result()
 
-        self._ensure_project_dir()
+        self._ensure_project_dir(SMOKE_PROJECT_NAME)
         self.compose_file.write_text(self.compose_file_contents, encoding="utf-8")
 
         log_messages = [
@@ -153,6 +159,80 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
                 "working_directory": str(self.compose_project_dir),
                 "compose_file": str(self.compose_file),
                 "url": SMOKE_URL,
+                "ps_output": ps_result.stdout,
+            },
+            log_messages=log_messages,
+        )
+
+    def deploy_template(self, template_id: str, deployment_name: str) -> RuntimeActionResult:
+        if not self.enabled:
+            return self._disabled_result()
+
+        template = get_template(template_id)
+        if template is None:
+            return RuntimeActionResult(
+                success=False,
+                message="Unknown app template.",
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            )
+
+        try:
+            validate_template_deployment_name(deployment_name)
+        except ValueError as exc:
+            return RuntimeActionResult(
+                success=False,
+                message=str(exc),
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            )
+
+        compose_project_dir = self._ensure_project_dir(deployment_name)
+        compose_file = self._compose_file_for(deployment_name)
+        compose_text = render_compose_for_template(template_id, deployment_name)
+        compose_file.write_text(compose_text, encoding="utf-8")
+
+        log_messages = [
+            f"Using runtime directory {self.runtime_dir}",
+            f"Rendering trusted template {template_id} to {compose_file}",
+        ]
+        up_result = self._run(self._compose_command_for(deployment_name, compose_file, ["up", "-d"]))
+        log_messages.extend(self._command_logs(up_result))
+        if not up_result.succeeded:
+            return self._failure_result(
+                "Template deploy failed.",
+                up_result,
+                log_messages,
+                project_name=deployment_name,
+                compose_file=compose_file,
+                working_directory=compose_project_dir,
+            )
+
+        ps_result = self._run(self._compose_command_for(deployment_name, compose_file, ["ps"]))
+        log_messages.extend(self._command_logs(ps_result))
+        if not ps_result.succeeded:
+            return self._failure_result(
+                "Template deploy succeeded, but compose ps failed.",
+                ps_result,
+                log_messages,
+                project_name=deployment_name,
+                compose_file=compose_file,
+                working_directory=compose_project_dir,
+            )
+
+        return RuntimeActionResult(
+            success=True,
+            message=f"Template {template.name} deployed.",
+            runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            details={
+                "template_id": template.id,
+                "template_version": template.version,
+                "deployment_name": deployment_name,
+                "project_name": deployment_name,
+                "service_name": template.service_name,
+                "runtime_deployment_id": deployment_name,
+                "working_directory": str(compose_project_dir),
+                "compose_file": str(compose_file),
+                "status": "running",
+                "ports": template_result_ports(template.id),
                 "ps_output": ps_result.stdout,
             },
             log_messages=log_messages,
@@ -269,20 +349,31 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         return self.command_runner(list(args), self.timeout_seconds)
 
     def _compose_command(self, args: list[str]) -> list[str]:
+        return self._compose_command_for(SMOKE_PROJECT_NAME, self.compose_file, args)
+
+    def _compose_command_for(self, project_name: str, compose_file: Path, args: list[str]) -> list[str]:
         return [
             "docker",
             "compose",
             "-p",
-            SMOKE_PROJECT_NAME,
+            project_name,
             "-f",
-            str(self.compose_file),
+            str(compose_file),
             *args,
         ]
 
-    def _ensure_project_dir(self) -> None:
-        self.compose_project_dir.mkdir(parents=True, exist_ok=True)
-        if not self._path_is_within_runtime_dir(self.compose_project_dir):
+    def _compose_project_dir_for(self, project_name: str) -> Path:
+        return self.runtime_dir / "compose" / project_name
+
+    def _compose_file_for(self, project_name: str) -> Path:
+        return self._compose_project_dir_for(project_name) / "docker-compose.yml"
+
+    def _ensure_project_dir(self, project_name: str) -> Path:
+        compose_project_dir = self._compose_project_dir_for(project_name)
+        if not self._path_is_within_runtime_dir(compose_project_dir):
             raise RuntimeError("Resolved compose project directory escapes the runtime directory.")
+        compose_project_dir.mkdir(parents=True, exist_ok=True)
+        return compose_project_dir
 
     def _path_is_within_runtime_dir(self, path: Path) -> bool:
         runtime_root = self.runtime_dir.resolve()
@@ -306,6 +397,10 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         message: str,
         command_result: CommandResult,
         log_messages: list[str],
+        *,
+        project_name: str = SMOKE_PROJECT_NAME,
+        compose_file: Path | None = None,
+        working_directory: Path | None = None,
     ) -> RuntimeActionResult:
         if command_result.timed_out:
             failure_detail = f"Command timed out after {self.timeout_seconds} seconds."
@@ -319,9 +414,9 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
             message=f"{message} {failure_detail}".strip(),
             runtime=RUNTIME_NAME_DOCKER_COMPOSE,
             details={
-                "project_name": SMOKE_PROJECT_NAME,
-                "working_directory": str(self.compose_project_dir),
-                "compose_file": str(self.compose_file),
+                "project_name": project_name,
+                "working_directory": str(working_directory or self.compose_project_dir),
+                "compose_file": str(compose_file or self.compose_file),
                 "return_code": command_result.return_code,
             },
             log_messages=log_messages,

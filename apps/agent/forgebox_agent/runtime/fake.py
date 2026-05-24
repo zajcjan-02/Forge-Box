@@ -21,6 +21,10 @@ class FakeRuntimeAdapter(RuntimeAdapter):
     def deploy_smoke_app(self) -> RuntimeActionResult:
         return self._not_implemented()
 
+    def deploy_template(self, template_id: str, deployment_name: str) -> RuntimeActionResult:
+        del template_id, deployment_name
+        return self._not_implemented()
+
     def list_deployments(self) -> RuntimeActionResult:
         return self._not_implemented()
 

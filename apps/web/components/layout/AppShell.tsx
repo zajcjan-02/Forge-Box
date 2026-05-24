@@ -5,6 +5,7 @@ import { Badge } from "../ui/Badge";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
+  { href: "/app-templates", label: "App Templates" },
   { href: "/nodes", label: "Nodes" },
   { href: "/agents", label: "Agents" },
   { href: "/jobs", label: "Jobs" },
@@ -29,11 +30,11 @@ export function AppShell({ children }: AppShellProps) {
                 ForgeBox
               </Link>
               <p className="max-w-xs text-sm text-slate-400">
-                Developer infrastructure dashboard for nodes, agents, jobs, and smoke deployments.
+                Developer infrastructure dashboard for templates, nodes, agents, jobs, and deployments.
               </p>
             </div>
             <div className="flex gap-2 lg:flex-col lg:items-start">
-              <Badge variant="accent">Stage 6</Badge>
+              <Badge variant="accent">Stage 7</Badge>
               <Badge variant="neutral">Local Dev</Badge>
             </div>
           </div>
@@ -57,7 +58,7 @@ export function AppShell({ children }: AppShellProps) {
                   Infrastructure View
                 </p>
                 <p className="text-sm text-slate-400">
-                  Same ForgeBox behavior, polished frontend shell.
+                  Curated built-in templates on top of the Stage 6 dashboard shell.
                 </p>
               </div>
               <div className="flex gap-2">
