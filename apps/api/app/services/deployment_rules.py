@@ -1,5 +1,6 @@
 from typing import Any
 
+from app.core.security import sanitize_json_mapping
 from app.services.deployment_constants import (
     DEPLOYMENT_EVENT_LEVELS,
     DEPLOYMENT_EVENT_TYPES,
@@ -8,7 +9,6 @@ from app.services.deployment_constants import (
     MAX_DEPLOYMENTS_LIMIT,
 )
 from app.services.deployment_exceptions import DeploymentValidationError
-from app.services.job_rules import sanitize_job_text
 
 
 def normalize_deployments_limit(limit: int) -> int:
@@ -41,14 +41,4 @@ def sanitize_deployment_metadata(metadata: dict[str, Any] | None) -> dict[str, A
     if not isinstance(metadata, dict):
         raise DeploymentValidationError("Deployment metadata must be a JSON object.")
 
-    return {str(key): _sanitize_metadata_value(value) for key, value in metadata.items()}
-
-
-def _sanitize_metadata_value(value: Any) -> Any:
-    if isinstance(value, str):
-        return sanitize_job_text(value)
-    if isinstance(value, dict):
-        return {str(key): _sanitize_metadata_value(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_sanitize_metadata_value(item) for item in value]
-    return value
+    return sanitize_json_mapping(metadata)

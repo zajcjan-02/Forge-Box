@@ -2,8 +2,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.core.security import sanitize_json_mapping, sanitize_text
 from app.services.deployment_constants import (
     DEFAULT_DEPLOYMENTS_LIMIT,
     DEPLOYMENT_RUNTIME_DOCKER_COMPOSE,
@@ -91,6 +92,13 @@ class DeploymentRead(BaseModel):
     last_seen_at: datetime | None
     removed_at: datetime | None
 
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _sanitize_metadata(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
+
 
 class DeploymentEventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -102,6 +110,20 @@ class DeploymentEventRead(BaseModel):
     message: str
     metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_json")
     created_at: datetime
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _sanitize_message(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return sanitize_text(value)
+        return value
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _sanitize_metadata(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
 
 
 class RuntimeHelperRequest(BaseModel):

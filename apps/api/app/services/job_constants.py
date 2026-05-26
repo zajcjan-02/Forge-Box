@@ -1,3 +1,5 @@
+from app.core.security import BLOCKED_RUNTIME_PAYLOAD_KEYS
+
 JOB_STATUS_QUEUED = "queued"
 JOB_STATUS_DISPATCHED = "dispatched"
 JOB_STATUS_RUNNING = "running"
@@ -44,27 +46,6 @@ RUNTIME_JOB_TYPES = {
     *RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
 }
 ALLOWED_JOB_TYPES = AGENT_JOB_TYPES | RUNTIME_JOB_TYPES
-BLOCKED_RUNTIME_PAYLOAD_KEYS = {
-    "command",
-    "cmd",
-    "shell",
-    "shell_command",
-    "compose_yaml",
-    "compose_file",
-    "dockerfile",
-    "image",
-    "ports",
-    "volumes",
-    "binds",
-    "environment",
-    "env",
-    "privileged",
-    "network_mode",
-    "host_network",
-    "devices",
-    "cap_add",
-    "cap_drop",
-}
 ALLOWED_JOB_LOG_LEVELS = {"debug", "info", "warning", "error"}
 
 DEFAULT_JOBS_LIMIT = 50

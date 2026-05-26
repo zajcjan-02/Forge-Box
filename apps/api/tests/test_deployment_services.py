@@ -137,7 +137,7 @@ def test_deployment_event_can_be_created_and_is_chronological(
 
     assert [event.event_type for event in events] == ["created", "runtime_reported", "error"]
     assert events[-1].message == "[redacted-token] should not leak"
-    assert events[-1].metadata_json == {"token": "[redacted-token]"}
+    assert events[-1].metadata_json == {"[redacted-key-1]": "[redacted-token]"}
 
 
 def test_deployment_list_returns_newest_first_and_supports_filters(

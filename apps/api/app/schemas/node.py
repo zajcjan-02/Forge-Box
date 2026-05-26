@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.security import sanitize_json_mapping
 
 NodeSourceTypeValue = Literal["local_control_plane", "registered_agent", "unknown"]
 AgentDisplayStatusValue = Literal["online", "stale", "offline", "unknown"]
@@ -45,6 +47,13 @@ class NodeHostInfoRead(BaseModel):
     can_manage_forgebox_deployments: bool | None
     metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_json")
     collected_at: datetime
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _sanitize_metadata(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
 
 
 class NodeHostInfoEnvelope(BaseModel):

@@ -152,6 +152,46 @@ def test_agent_host_info_submission_uses_authenticated_agent_node(
     assert agent.status == "online"
 
 
+def test_agent_host_info_submission_redacts_sensitive_metadata_fields(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    join_token = _create_join_token(client)
+    registration = _register_agent(client, join_token)
+
+    submit_response = client.post(
+        "/api/v1/agents/host-info",
+        json={
+            "agent_id": registration["agent_id"],
+            "agent_token": registration["agent_token"],
+            "environment_hostname": "agent-container",
+            "metadata": {
+                "token_hash": "deadbeef",
+                "private_key": "fb_join_private_secret",
+                "nested": {"api_key": "fb_agent_api_secret", "plain": "ok"},
+            },
+        },
+    )
+    fetch_response = client.get(f"/api/v1/nodes/{registration['node_id']}/host-info")
+
+    assert submit_response.status_code == 201
+    assert fetch_response.status_code == 200
+    assert "ok" in fetch_response.text
+    assert "[redacted-key" in fetch_response.text
+    assert "fb_join_private_secret" not in fetch_response.text
+    assert "fb_agent_api_secret" not in fetch_response.text
+    assert "token_hash" not in fetch_response.text
+    assert "private_key" not in fetch_response.text
+    assert "api_key" not in fetch_response.text
+
+    saved = db_session.scalar(
+        select(NodeHostInfo).where(NodeHostInfo.node_id == UUID(registration["node_id"]))
+    )
+    assert saved is not None
+    assert "token_hash" not in str(saved.metadata_json)
+    assert "private_key" not in str(saved.metadata_json)
+
+
 def test_invalid_agent_token_is_rejected_for_host_info_submission(client: TestClient) -> None:
     join_token = _create_join_token(client)
     registration = _register_agent(client, join_token)

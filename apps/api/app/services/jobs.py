@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.security import sanitize_json_mapping
 from app.models.agent import Agent
 from app.models.deployment import Deployment
 from app.models.job import Job
@@ -301,6 +302,7 @@ def complete_job(
     if job.status not in {JOB_STATUS_DISPATCHED, JOB_STATUS_RUNNING}:
         raise JobConflictError("Job can only be completed from dispatched or running status.")
 
+    sanitized_result = sanitize_json_mapping(result)
     completed_job = _complete_terminal_job(
         db,
         job=job,
@@ -308,7 +310,7 @@ def complete_job(
         message_level="info",
         message="Job succeeded",
         error_message=None,
-        result=result,
+        result=sanitized_result,
     )
     if completed_job.deployment_id is not None:
         from app.services.deployments import sync_runtime_job_terminal_state
@@ -317,7 +319,7 @@ def complete_job(
             db,
             completed_job,
             succeeded=True,
-            result=result,
+            result=sanitized_result,
         )
         return _get_job_or_raise(db, completed_job.id)
 

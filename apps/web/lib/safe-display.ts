@@ -1,5 +1,5 @@
 const TOKEN_PATTERN = /fb_(?:agent|join)_[A-Za-z0-9_-]+/g;
-const SENSITIVE_KEY_PATTERN = /(token|hash)/i;
+const SENSITIVE_KEY_PATTERN = /(token|hash|password|secret|credential|api[_-]?key|private[_-]?key)/i;
 
 export function sanitizeTextForDisplay(value: string): string {
   return value.replace(TOKEN_PATTERN, "[redacted-token]");

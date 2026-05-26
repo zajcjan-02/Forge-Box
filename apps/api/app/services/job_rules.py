@@ -1,6 +1,6 @@
-import re
 from typing import Any
 
+from app.core.security import sanitize_text
 from app.templates.rules import validate_template_deployment_name
 from app.services.job_constants import (
     ALLOWED_JOB_LOG_LEVELS,
@@ -14,18 +14,13 @@ from app.services.job_constants import (
 )
 from app.services.job_exceptions import JobValidationError
 
-TOKEN_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
-
 
 def normalize_jobs_limit(limit: int) -> int:
     return min(max(1, limit), MAX_JOBS_LIMIT)
 
 
 def sanitize_job_text(value: str, *, max_length: int = MAX_JOB_LOG_MESSAGE_LENGTH) -> str:
-    sanitized = TOKEN_PATTERN.sub("[redacted-token]", value.strip())
-    if len(sanitized) <= max_length:
-        return sanitized
-    return sanitized[:max_length].rstrip()
+    return sanitize_text(value, max_length=max_length)
 
 
 def validate_job_type(job_type: str) -> None:

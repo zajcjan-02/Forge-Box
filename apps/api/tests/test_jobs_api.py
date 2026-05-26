@@ -327,6 +327,51 @@ def test_agent_can_start_log_and_complete_job(
     assert complete_response.json()["completed_at"] is not None
 
 
+def test_job_detail_redacts_sensitive_result_keys_and_values(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session)
+    job = _create_job(client, agent_id=agent.id, job_type="agent.ping").json()
+    client.post(
+        "/api/v1/agents/jobs/poll",
+        json={"agent_id": str(agent.id), "agent_token": token},
+    )
+    client.post(
+        f"/api/v1/agents/jobs/{job['id']}/start",
+        json={"agent_id": str(agent.id), "agent_token": token},
+    )
+
+    complete_response = client.post(
+        f"/api/v1/agents/jobs/{job['id']}/complete",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "result": {
+                "message": "completed with fb_agent_result_secret",
+                "agent_token": "fb_agent_registered_secret",
+                "nested": {
+                    "token_hash": "deadbeef",
+                    "password": "fb_join_nested_secret",
+                    "plain": "ok",
+                },
+            },
+        },
+    )
+    detail_response = client.get(f"/api/v1/jobs/{job['id']}")
+
+    assert complete_response.status_code == 200
+    assert detail_response.status_code == 200
+    assert detail_response.json()["result"]["message"] == "completed with [redacted-token]"
+    assert "ok" in detail_response.text
+    assert "[redacted-key" in detail_response.text
+    assert "fb_agent_registered_secret" not in detail_response.text
+    assert "fb_join_nested_secret" not in detail_response.text
+    assert "agent_token" not in detail_response.text
+    assert "token_hash" not in detail_response.text
+    assert "password" not in detail_response.text
+
+
 def test_agent_can_fail_or_reject_job_and_cannot_touch_other_agents_jobs(
     client: TestClient,
     db_session: Session,

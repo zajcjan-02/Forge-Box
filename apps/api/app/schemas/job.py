@@ -2,7 +2,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.security import sanitize_json_mapping, sanitize_text
 
 
 class JobCreateRequest(BaseModel):
@@ -47,6 +49,27 @@ class JobRead(BaseModel):
     completed_at: datetime | None
     cancelled_at: datetime | None
 
+    @field_validator("payload", mode="before")
+    @classmethod
+    def _sanitize_payload(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _sanitize_result(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
+
+    @field_validator("error_message", mode="before")
+    @classmethod
+    def _sanitize_error_message(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return sanitize_text(value)
+        return value
+
 
 class JobLogRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -56,6 +79,13 @@ class JobLogRead(BaseModel):
     level: str
     message: str
     created_at: datetime
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _sanitize_message(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return sanitize_text(value)
+        return value
 
 
 class AgentAuthRequest(BaseModel):

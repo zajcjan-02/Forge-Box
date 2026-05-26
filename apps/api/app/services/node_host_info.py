@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.security import sanitize_json_mapping
 from app.models.node import Node
 from app.models.node_host_info import NodeHostInfo
 from app.services.agents import AGENT_STATUS_ONLINE, authenticate_agent
@@ -247,7 +248,7 @@ def upsert_node_host_info(db: Session, node_id: UUID, data: HostInfoData) -> Nod
     host_info.compose_available = data.compose_available
     host_info.compose_version = data.compose_version
     host_info.can_manage_forgebox_deployments = data.can_manage_forgebox_deployments
-    host_info.metadata_json = dict(data.metadata_json)
+    host_info.metadata_json = sanitize_json_mapping(data.metadata_json)
     host_info.collected_at = collected_at
 
     db.commit()

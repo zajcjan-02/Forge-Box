@@ -223,6 +223,22 @@ def test_deployment_remove_helper_rejects_already_removed_deployment(
     assert response.json()["detail"] == "Already removed."
 
 
+@pytest.mark.parametrize("action", ["refresh", "start", "stop", "restart", "remove"])
+def test_removed_deployments_reject_all_lifecycle_actions(
+    client: TestClient,
+    db_session: Session,
+    action: str,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "removed")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/{action}")
+
+    assert response.status_code == 409
+    assert "token_hash" not in response.text
+
+
 def test_deployment_lifecycle_helper_returns_404_when_linked_agent_is_missing(
     client: TestClient,
     db_session: Session,

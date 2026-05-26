@@ -498,6 +498,26 @@ def test_lifecycle_methods_reject_unsafe_deployment_names(method_name: str) -> N
     assert "deployment_name must match" in result.message
 
 
+def test_lifecycle_methods_reject_paths_that_escape_runtime_root() -> None:
+    test_dir = _make_test_dir("lifecycle-runtime-escape")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(args=args, return_code=0, stdout="", stderr=""),
+        )
+        adapter._compose_project_dir_for = lambda project_name: test_dir.parent / "escape"  # type: ignore[method-assign]
+        adapter._compose_file_for = lambda project_name: (test_dir.parent / "escape" / "docker-compose.yml")  # type: ignore[method-assign]
+
+        result = adapter.refresh_deployment("whoami-demo")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is False
+    assert result.message == "Resolved compose project directory escapes the runtime directory."
+
+
 def test_run_command_uses_list_args_shell_false_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     observed: dict[str, object] = {}
 

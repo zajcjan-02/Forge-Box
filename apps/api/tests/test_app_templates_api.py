@@ -188,3 +188,33 @@ def test_app_template_deploy_endpoint_rejects_duplicate_active_deployment_name(
 
     assert first.status_code == 201
     assert second.status_code == 409
+
+
+@pytest.mark.parametrize(
+    "extra_payload",
+    [
+        {"compose_yaml": "services: {}"},
+        {"image": "nginx:latest"},
+        {"ports": ["80:80"]},
+        {"volumes": ["/:/host"]},
+        {"env": {"A": "B"}},
+    ],
+)
+def test_app_template_deploy_endpoint_rejects_runtime_override_fields(
+    client: TestClient,
+    db_session: Session,
+    extra_payload: dict[str, object],
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    response = client.post(
+        "/api/v1/app-templates/whoami/deploy",
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-demo",
+            **extra_payload,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "token_hash" not in response.text

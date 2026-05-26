@@ -411,6 +411,158 @@ def test_runtime_deploy_job_records_adapter_logs_and_safe_result() -> None:
     ]
 
 
+def test_runtime_job_redacts_sensitive_result_fields_before_complete() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="runtime.compose.deploy_smoke_app", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for successful runtime jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for valid runtime jobs")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            return RuntimeActionResult(
+                success=True,
+                message="Smoke app deployed by fb_agent_runtime_secret",
+                details={
+                    "project_name": "forgebox-smoke-app",
+                    "agent_token": "fb_agent_registered_secret",
+                    "nested": {
+                        "token_hash": "deadbeef",
+                        "private_key": "fb_join_private_secret",
+                        "plain": "ok",
+                    },
+                },
+                log_messages=[],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.completed
+    serialized = str(client.completed[0])
+    assert "fb_agent_runtime_secret" not in serialized
+    assert "fb_agent_registered_secret" not in serialized
+    assert "fb_join_private_secret" not in serialized
+    assert "agent_token" not in serialized
+    assert "token_hash" not in serialized
+    assert "private_key" not in serialized
+    assert "[redacted-key" in serialized
+    assert "[redacted-token]" in serialized
+
+
+def test_runtime_job_failure_redacts_sensitive_messages_in_logs_and_failures(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.failures: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="runtime.compose.deploy_smoke_app", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for failed runtime jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            return RuntimeActionResult(
+                success=False,
+                message="Runtime failed for fb_agent_runtime_secret",
+                log_messages=["stderr: fb_join_runtime_secret"],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    with caplog.at_level("WARNING"):
+        runner.poll_and_process(_identity())
+
+    assert client.logs == ["Executing runtime.compose.deploy_smoke_app", "stderr: [redacted-token]"]
+    assert client.failures == ["Runtime failed for [redacted-token]"]
+    assert "fb_agent_runtime_secret" not in caplog.text
+    assert "fb_join_runtime_secret" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "job_type",
     [
