@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.services.agents import ensure_dev_join_token
 from app.services.local_node import ensure_local_node
+from app.services.node_host_info import refresh_local_node_host_info
 
 
 @asynccontextmanager
@@ -17,6 +18,7 @@ async def lifespan(_: FastAPI):
 
     with session_factory() as session:
         ensure_local_node(session)
+        refresh_local_node_host_info(session, settings)
         if settings.forgebox_enable_dev_join_token and settings.forgebox_dev_join_token:
             ensure_dev_join_token(session, settings.forgebox_dev_join_token)
 

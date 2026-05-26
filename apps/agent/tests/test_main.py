@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from forgebox_agent.config import AgentSettings
+from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.identity import AgentIdentity, save_identity
 from forgebox_agent.main import ForgeBoxAgentApp
 from forgebox_agent.metrics import MetricSnapshot
@@ -33,6 +34,36 @@ def _build_settings(test_dir: Path) -> AgentSettings:
         forgebox_agent_identity_path=test_dir / "identity.json",
         forgebox_enable_docker_compose_runtime=False,
         forgebox_agent_runtime_dir=test_dir / "runtime",
+        forgebox_host_display_name="simulated-agent-host",
+        forgebox_environment_type="container",
+        forgebox_host_info_refresh_on_startup=True,
+    )
+
+
+def _build_host_info() -> AgentHostInfo:
+    return AgentHostInfo(
+        host_display_name="simulated-agent-host",
+        environment_hostname="agent-container",
+        container_hostname="agent-container",
+        os_name="Linux",
+        os_version="Debian GNU/Linux 12",
+        kernel_version="6.8.0",
+        architecture="x86_64",
+        machine="x86_64",
+        cpu_model="Test CPU",
+        cpu_physical_cores=4,
+        cpu_logical_cores=8,
+        memory_total_bytes=16_000,
+        environment_type="container",
+        is_containerized=True,
+        runtime="docker_compose",
+        docker_available=False,
+        docker_version=None,
+        compose_available=False,
+        compose_version=None,
+        can_manage_forgebox_deployments=False,
+        metadata={},
+        collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
     )
 
 
@@ -157,6 +188,7 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
     class StubClient:
         def __init__(self) -> None:
             self.register_calls = 0
+            self.host_info_calls: list[tuple[AgentIdentity, AgentHostInfo]] = []
             self.heartbeat_calls: list[AgentIdentity] = []
             self.metrics_calls: list[tuple[AgentIdentity, MetricSnapshot]] = []
 
@@ -177,6 +209,14 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
         def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
             self.heartbeat_calls.append(identity)
             return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_host_info(
+            self,
+            identity: AgentIdentity,
+            host_info: AgentHostInfo,
+        ) -> dict[str, str]:
+            self.host_info_calls.append((identity, host_info))
+            return {"node_id": identity.node_id, "collected_at": host_info.collected_at.isoformat()}
 
         def poll_job(self, identity: AgentIdentity):
             return None
@@ -223,6 +263,7 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
             os_version="6.x",
             architecture="x86_64",
         ),
+        host_info_getter=lambda settings, runtime_capabilities: _build_host_info(),
         metrics_getter=lambda disk_path: metrics,
         sleep_fn=clock.sleep,
         monotonic_fn=clock.now,
@@ -235,11 +276,184 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
         shutil.rmtree(test_dir, ignore_errors=True)
 
     assert client.register_calls == 1
+    assert len(client.host_info_calls) == 1
     assert len(client.heartbeat_calls) == 1
     assert len(client.metrics_calls) == 1
     assert client.heartbeat_calls[0].agent_id == "11111111-1111-1111-1111-111111111111"
+    assert client.host_info_calls[0][0].agent_id == "11111111-1111-1111-1111-111111111111"
     assert client.metrics_calls[0][0].agent_token == "fb_agent_registered"
     assert client.metrics_calls[0][1] == metrics
+
+
+def test_existing_identity_submits_host_info_and_logs_loop_state(caplog: pytest.LogCaptureFixture) -> None:
+    class StopLoop(Exception):
+        pass
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.host_info_calls: list[tuple[AgentIdentity, AgentHostInfo]] = []
+            self.heartbeat_calls = 0
+            self.metrics_calls = 0
+
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            self.host_info_calls.append((identity, host_info))
+            return {"collected_at": host_info.collected_at.isoformat()}
+
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            self.heartbeat_calls += 1
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            self.metrics_calls += 1
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def now(self) -> float:
+            return self.value
+
+        def sleep(self, seconds: int | float) -> None:
+            self.value += seconds
+            raise StopLoop()
+
+    test_dir = _make_test_dir("existing-identity-run")
+    settings = _build_settings(test_dir)
+    save_identity(
+        settings.forgebox_agent_identity_path,
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_existing",
+        ),
+    )
+    client = StubClient()
+    clock = FakeClock()
+    app = ForgeBoxAgentApp(
+        settings=settings,
+        client=client,
+        host_info_getter=lambda current_settings, runtime_capabilities: _build_host_info(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+        sleep_fn=clock.sleep,
+        monotonic_fn=clock.now,
+    )
+
+    try:
+        with caplog.at_level("INFO"):
+            with pytest.raises(StopLoop):
+                app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert len(client.host_info_calls) == 1
+    assert client.heartbeat_calls == 1
+    assert client.metrics_calls == 1
+    assert "Loaded existing agent identity" in caplog.text
+    assert "Host info collected" in caplog.text
+    assert "Host info submitted" in caplog.text
+    assert "Heartbeat loop active." in caplog.text
+    assert "Metrics loop active." in caplog.text
+    assert "Job polling active." in caplog.text
+
+
+def test_host_info_submit_failure_does_not_block_existing_loops() -> None:
+    class StopLoop(Exception):
+        pass
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.host_info_calls = 0
+            self.heartbeat_calls = 0
+            self.metrics_calls = 0
+
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            self.host_info_calls += 1
+            raise httpx.ConnectError("API unavailable")
+
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            self.heartbeat_calls += 1
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            self.metrics_calls += 1
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def now(self) -> float:
+            return self.value
+
+        def sleep(self, seconds: int | float) -> None:
+            self.value += seconds
+            raise StopLoop()
+
+    test_dir = _make_test_dir("host-info-failure")
+    settings = _build_settings(test_dir)
+    save_identity(
+        settings.forgebox_agent_identity_path,
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_existing",
+        ),
+    )
+    client = StubClient()
+    clock = FakeClock()
+    app = ForgeBoxAgentApp(
+        settings=settings,
+        client=client,
+        host_info_getter=lambda current_settings, runtime_capabilities: _build_host_info(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+        sleep_fn=clock.sleep,
+        monotonic_fn=clock.now,
+    )
+
+    try:
+        with pytest.raises(StopLoop):
+            app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert client.host_info_calls == 1
+    assert client.heartbeat_calls == 1
+    assert client.metrics_calls == 1
 
 
 def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> None:
@@ -247,6 +461,9 @@ def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> N
         pass
 
     class StubClient:
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            return {"collected_at": host_info.collected_at.isoformat()}
+
         def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
             return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
 
@@ -275,6 +492,7 @@ def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> N
     app = ForgeBoxAgentApp(
         settings=settings,
         client=StubClient(),
+        host_info_getter=lambda current_settings, runtime_capabilities: _build_host_info(),
         metrics_getter=lambda disk_path: MetricSnapshot(
             cpu_percent=12.5,
             memory_total_bytes=16_000,
@@ -303,6 +521,9 @@ def test_agent_retries_job_poll_failure_without_unhandled_crash() -> None:
         pass
 
     class StubClient:
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            return {"collected_at": host_info.collected_at.isoformat()}
+
         def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
             return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
 
@@ -335,6 +556,7 @@ def test_agent_retries_job_poll_failure_without_unhandled_crash() -> None:
     app = ForgeBoxAgentApp(
         settings=settings,
         client=StubClient(),
+        host_info_getter=lambda current_settings, runtime_capabilities: _build_host_info(),
         metrics_getter=lambda disk_path: MetricSnapshot(
             cpu_percent=12.5,
             memory_total_bytes=16_000,

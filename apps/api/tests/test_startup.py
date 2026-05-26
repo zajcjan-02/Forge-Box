@@ -8,6 +8,7 @@ from app.core.config import get_settings
 from app.db.session import get_engine, get_session_factory
 from app.main import app
 from app.models.node import Node
+from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.services.local_node import LOCAL_NODE_NAME
 
@@ -34,6 +35,7 @@ def clean_nodes(configured_database: str):
     session_factory = get_session_factory()
 
     with session_factory() as session:
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()
@@ -41,6 +43,7 @@ def clean_nodes(configured_database: str):
     yield
 
     with session_factory() as session:
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()
@@ -56,4 +59,3 @@ def test_backend_startup_ensures_local_node_exists(clean_nodes) -> None:
         node = session.scalar(select(Node).where(Node.name == LOCAL_NODE_NAME))
 
     assert node is not None
-

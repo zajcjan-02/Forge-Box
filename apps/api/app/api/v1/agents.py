@@ -10,13 +10,14 @@ from app.db.session import get_db_session
 from app.schemas.agent import (
     AgentHeartbeatRequest,
     AgentHeartbeatResponse,
+    AgentHostInfoSubmitRequest,
     AgentMetricSubmitRequest,
     AgentRead,
     AgentRegisterRequest,
     AgentRegisterResponse,
 )
 from app.schemas.deployment import LatestRuntimeCapabilitiesRead, RuntimeCapabilitiesRead
-from app.schemas.node import NodeMetricSnapshotRead
+from app.schemas.node import NodeHostInfoRead, NodeMetricSnapshotRead
 from app.services.agents import (
     AgentAuthenticationError,
     AgentNotFoundError,
@@ -29,6 +30,7 @@ from app.services.agents import (
 )
 from app.services.deployment_rules import sanitize_deployment_metadata
 from app.services.deployments import get_latest_runtime_capabilities_job
+from app.services.node_host_info import HostInfoData, submit_agent_host_info
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
@@ -77,6 +79,47 @@ def submit_registered_agent_metrics(
 ) -> NodeMetricSnapshotRead:
     try:
         return submit_agent_metrics(db, payload)
+    except AgentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AgentAuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+
+@router.post("/host-info", response_model=NodeHostInfoRead, status_code=status.HTTP_201_CREATED)
+def submit_registered_agent_host_info(
+    payload: AgentHostInfoSubmitRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> NodeHostInfoRead:
+    try:
+        return submit_agent_host_info(
+            db,
+            agent_id=payload.agent_id,
+            agent_token=payload.agent_token,
+            data=HostInfoData(
+                host_display_name=payload.host_display_name,
+                environment_hostname=payload.environment_hostname,
+                container_hostname=payload.container_hostname,
+                os_name=payload.os_name,
+                os_version=payload.os_version,
+                kernel_version=payload.kernel_version,
+                architecture=payload.architecture,
+                machine=payload.machine,
+                cpu_model=payload.cpu_model,
+                cpu_physical_cores=payload.cpu_physical_cores,
+                cpu_logical_cores=payload.cpu_logical_cores,
+                memory_total_bytes=payload.memory_total_bytes,
+                environment_type=payload.environment_type,
+                is_containerized=payload.is_containerized,
+                runtime=payload.runtime,
+                docker_available=payload.docker_available,
+                docker_version=payload.docker_version,
+                compose_available=payload.compose_available,
+                compose_version=payload.compose_version,
+                can_manage_forgebox_deployments=payload.can_manage_forgebox_deployments,
+                metadata_json=dict(payload.metadata),
+                collected_at=payload.collected_at or None,
+            ),
+        )
     except AgentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except AgentAuthenticationError as exc:

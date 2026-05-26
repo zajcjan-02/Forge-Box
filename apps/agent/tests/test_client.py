@@ -1,9 +1,11 @@
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from forgebox_agent.client import ForgeBoxAgentClient
+from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob
 from forgebox_agent.metrics import MetricSnapshot
@@ -194,6 +196,79 @@ def test_metrics_submission_surfaces_api_failures() -> None:
                 collected_at="2026-05-22T20:00:00Z",
             ),
         )
+
+
+def test_host_info_submission_payload_uses_identity_and_omits_node_id() -> None:
+    observed: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["url"] = str(request.url)
+        observed["json"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            status_code=201,
+            json={
+                "id": "host-info-1",
+                "node_id": "22222222-2222-2222-2222-222222222222",
+                "host_display_name": "simulated-agent-host",
+                "environment_hostname": "agent-container",
+                "container_hostname": "agent-container",
+                "environment_type": "container",
+                "is_containerized": True,
+                "runtime": "docker_compose",
+                "docker_available": True,
+                "docker_version": "28.0.0",
+                "compose_available": True,
+                "compose_version": "2.0.0",
+                "metadata": {"platform": "Linux"},
+                "collected_at": "2026-05-22T20:00:00Z",
+            },
+        )
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+
+    payload = client.submit_host_info(
+        AgentIdentity(
+            agent_id="11111111-1111-1111-1111-111111111111",
+            node_id="22222222-2222-2222-2222-222222222222",
+            agent_token="fb_agent_registered",
+        ),
+        AgentHostInfo(
+            host_display_name="simulated-agent-host",
+            environment_hostname="agent-container",
+            container_hostname="agent-container",
+            os_name="Linux",
+            os_version="Debian GNU/Linux 12",
+            kernel_version="6.8.0",
+            architecture="x86_64",
+            machine="x86_64",
+            cpu_model="Test CPU",
+            cpu_physical_cores=4,
+            cpu_logical_cores=8,
+            memory_total_bytes=16_000,
+            environment_type="container",
+            is_containerized=True,
+            runtime="docker_compose",
+            docker_available=True,
+            docker_version="28.0.0",
+            compose_available=True,
+            compose_version="2.0.0",
+            can_manage_forgebox_deployments=True,
+            metadata={"platform": "Linux"},
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+    )
+
+    assert observed["url"] == "http://api:8000/api/v1/agents/host-info"
+    assert observed["json"]["agent_id"] == "11111111-1111-1111-1111-111111111111"
+    assert observed["json"]["agent_token"] == "fb_agent_registered"
+    assert observed["json"]["host_display_name"] == "simulated-agent-host"
+    assert observed["json"]["environment_hostname"] == "agent-container"
+    assert "node_id" not in observed["json"]
+    assert payload["node_id"] == "22222222-2222-2222-2222-222222222222"
 
 
 def test_poll_job_uses_identity_and_parses_the_allowlisted_payload() -> None:

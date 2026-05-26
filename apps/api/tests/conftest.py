@@ -24,6 +24,7 @@ def _cleanup_database(session: Session) -> None:
         "deployments",
         "job_logs",
         "jobs",
+        "node_host_info",
         "node_metric_snapshots",
         "nodes",
     }

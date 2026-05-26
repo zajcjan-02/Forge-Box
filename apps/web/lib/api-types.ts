@@ -4,6 +4,47 @@ export type SystemInfo = {
   version: string;
 };
 
+export type NodeSourceRecord = {
+  source_type: "local_control_plane" | "registered_agent" | "unknown";
+  managed_by_agent: boolean;
+  agent_id: string | null;
+  agent_name: string | null;
+  agent_version: string | null;
+  agent_status: "online" | "stale" | "offline" | "unknown";
+  agent_last_seen_at: string | null;
+};
+
+export type NodeHostInfoRecord = {
+  id: string;
+  node_id: string;
+  host_display_name: string | null;
+  environment_hostname: string | null;
+  container_hostname: string | null;
+  os_name: string | null;
+  os_version: string | null;
+  kernel_version: string | null;
+  architecture: string | null;
+  machine: string | null;
+  cpu_model: string | null;
+  cpu_physical_cores: number | null;
+  cpu_logical_cores: number | null;
+  memory_total_bytes: number | null;
+  environment_type: string | null;
+  is_containerized: boolean | null;
+  runtime: string | null;
+  docker_available: boolean | null;
+  docker_version: string | null;
+  compose_available: boolean | null;
+  compose_version: string | null;
+  can_manage_forgebox_deployments: boolean | null;
+  metadata: Record<string, unknown>;
+  collected_at: string;
+};
+
+export type NodeHostInfoEnvelope = {
+  host_info: NodeHostInfoRecord | null;
+};
+
 export type NodeRecord = {
   id: string;
   name: string;
@@ -21,6 +62,9 @@ export type NodeRecord = {
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
+  source: NodeSourceRecord;
+  host_info_collected: boolean;
+  metrics_collected: boolean;
 };
 
 export type NodeMetricSnapshot = {

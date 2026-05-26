@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.db.session import get_engine, get_session_factory
 from app.main import app
 from app.models.node import Node
+from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.services.local_node import ensure_local_node
 from app.services.metrics_collector import LocalMetricData
@@ -38,10 +39,12 @@ def db_session(configured_database: str):
     session_factory = get_session_factory()
 
     with session_factory() as session:
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()
         yield session
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()

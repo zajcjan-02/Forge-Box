@@ -75,6 +75,35 @@ class AgentMetricSubmitRequest(BaseModel):
     collected_at: datetime | None = None
 
 
+class AgentHostInfoSubmitRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    agent_id: UUID
+    agent_token: str
+    host_display_name: str | None = None
+    environment_hostname: str | None = None
+    container_hostname: str | None = None
+    os_name: str | None = None
+    os_version: str | None = None
+    kernel_version: str | None = None
+    architecture: str | None = None
+    machine: str | None = None
+    cpu_model: str | None = None
+    cpu_physical_cores: int | None = None
+    cpu_logical_cores: int | None = None
+    memory_total_bytes: int | None = None
+    environment_type: str | None = None
+    is_containerized: bool | None = None
+    runtime: str | None = None
+    docker_available: bool | None = None
+    docker_version: str | None = None
+    compose_available: bool | None = None
+    compose_version: str | None = None
+    can_manage_forgebox_deployments: bool | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
+    collected_at: datetime | None = None
+
+
 class AgentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

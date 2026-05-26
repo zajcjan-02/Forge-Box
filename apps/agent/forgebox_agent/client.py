@@ -4,6 +4,7 @@ from typing import Any
 import httpx
 
 from forgebox_agent.identity import AgentIdentity
+from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.jobs import AgentJob
 from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.system_info import AgentSystemInfo
@@ -87,6 +88,20 @@ class ForgeBoxAgentClient:
             json={
                 **self._agent_auth_payload(identity),
                 **metrics.model_dump(mode="json"),
+            },
+        )
+
+    def submit_host_info(
+        self,
+        identity: AgentIdentity,
+        host_info: AgentHostInfo,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            "/api/v1/agents/host-info",
+            json={
+                **self._agent_auth_payload(identity),
+                **host_info.to_payload(),
             },
         )
 

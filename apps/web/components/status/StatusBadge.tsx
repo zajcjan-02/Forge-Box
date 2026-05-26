@@ -2,6 +2,7 @@ import { Badge } from "../ui/Badge";
 
 const STATUS_VARIANTS: Record<string, "neutral" | "accent" | "success" | "warning" | "danger"> = {
   online: "success",
+  stale: "warning",
   offline: "danger",
   unknown: "neutral",
   queued: "neutral",

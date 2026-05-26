@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select
 from app.core.config import get_settings
 from app.db.session import get_engine, get_session_factory
 from app.models.node import Node
+from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.services.local_node import (
     LOCAL_NODE_NAME,
@@ -43,10 +44,12 @@ def db_session(configured_database: str):
     session_factory = get_session_factory()
 
     with session_factory() as session:
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()
         yield session
+        session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
         session.commit()
@@ -151,4 +154,3 @@ def test_get_latest_node_metrics_returns_most_recent_snapshot(
     assert fetched_snapshot.id == latest_snapshot.id
     assert fetched_snapshot.collected_at == second_metrics.collected_at
     assert fetched_snapshot.cpu_percent == second_metrics.cpu_percent
-

@@ -56,3 +56,9 @@ class Node(Base):
         back_populates="node",
         cascade="all, delete-orphan",
     )
+    host_info = relationship(
+        "NodeHostInfo",
+        back_populates="node",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )

@@ -19,6 +19,8 @@ import type {
   JobLogRecord,
   JobRecord,
   LatestRuntimeCapabilitiesRecord,
+  NodeHostInfoEnvelope,
+  NodeHostInfoRecord,
   NodeMetricSnapshot,
   NodeRecord,
   RuntimeDeploymentJobResponse,
@@ -39,6 +41,7 @@ export type {
   JobLogRecord,
   JobRecord,
   LatestRuntimeCapabilitiesRecord,
+  NodeHostInfoRecord,
   NodeMetricSnapshot,
   NodeRecord,
   RuntimeDeploymentJobResponse,
@@ -58,6 +61,11 @@ export async function getNode(id: string): Promise<NodeRecord | null> {
   return fetchResource<NodeRecord>(`/api/v1/nodes/${id}`);
 }
 
+export async function getNodeHostInfo(id: string): Promise<NodeHostInfoRecord | null> {
+  const response = await fetchResource<NodeHostInfoEnvelope>(`/api/v1/nodes/${id}/host-info`);
+  return response?.host_info ?? null;
+}
+
 export async function getLatestNodeMetrics(id: string): Promise<NodeMetricSnapshot | null> {
   return fetchResource<NodeMetricSnapshot>(`/api/v1/nodes/${id}/metrics/latest`);
 }
@@ -67,6 +75,18 @@ export async function getRecentNodeMetrics(
   limit = 20,
 ): Promise<NodeMetricSnapshot[]> {
   return fetchCollection<NodeMetricSnapshot>(`/api/v1/nodes/${id}/metrics?limit=${limit}`);
+}
+
+export async function refreshLocalHostInfo() {
+  return requestJson<NodeHostInfoRecord>("/api/v1/nodes/local/refresh-host-info", {
+    method: "POST",
+  });
+}
+
+export async function refreshLocalMetrics() {
+  return requestJson<NodeMetricSnapshot>("/api/v1/nodes/local/refresh", {
+    method: "POST",
+  });
 }
 
 export async function getAgents(): Promise<AgentRecord[]> {

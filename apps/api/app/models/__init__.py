@@ -7,6 +7,7 @@ from app.models.deployment_event import DeploymentEvent
 from app.models.job import Job
 from app.models.job_log import JobLog
 from app.models.node import Node
+from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.models.system_setting import SystemSetting
 
@@ -18,6 +19,7 @@ __all__ = [
     "Job",
     "JobLog",
     "Node",
+    "NodeHostInfo",
     "NodeMetricSnapshot",
     "SystemSetting",
 ]
