@@ -29,6 +29,7 @@ from app.services.jobs import (
     reject_job,
 )
 from app.services.app_templates import create_template_deployment_job
+from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.token_utils import hash_token
 
 
@@ -157,6 +158,34 @@ def test_create_job_accepts_template_deploy_payload_and_links_existing_deploymen
     }
 
 
+def test_create_job_accepts_safe_lifecycle_payload_for_existing_deployment(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "stopped")
+
+    job = create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="runtime.compose.start_deployment",
+        payload={
+            "deployment_id": str(deployment.id),
+            "deployment_name": "forgebox-smoke-app",
+            "runtime_deployment_id": "forgebox-smoke-app",
+        },
+        deployment_id=deployment.id,
+    )
+
+    assert job.type == "runtime.compose.start_deployment"
+    assert job.deployment_id == deployment.id
+    assert job.payload_json == {
+        "deployment_id": str(deployment.id),
+        "deployment_name": "forgebox-smoke-app",
+        "runtime_deployment_id": "forgebox-smoke-app",
+    }
+
+
 @pytest.mark.parametrize(
     ("job_type", "payload", "expected_fragment"),
     [
@@ -170,6 +199,9 @@ def test_create_job_accepts_template_deploy_payload_and_links_existing_deploymen
         ("runtime.compose.deploy_template", {"image": "nginx:latest"}, "image"),
         ("runtime.compose.deploy_template", {"template_id": "whoami"}, "deployment_name"),
         ("runtime.compose.deploy_template", {"template_id": "whoami", "deployment_name": "Bad_Name"}, "match"),
+        ("runtime.compose.start_deployment", {"command": "docker compose down"}, "command"),
+        ("runtime.compose.start_deployment", {"deployment_id": str(uuid4())}, "deployment_name"),
+        ("runtime.compose.start_deployment", {"deployment_id": "not-a-uuid", "deployment_name": "forgebox-smoke-app"}, "valid UUID"),
     ],
 )
 def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(
@@ -186,6 +218,47 @@ def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(
             agent_id=agent.id,
             job_type=job_type,
             payload=payload,
+        )
+
+
+def test_create_job_rejects_lifecycle_payload_mismatches_against_linked_deployment(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+    mark_deployment_status(db_session, deployment.id, "stopped")
+
+    with pytest.raises(JobValidationError, match="deployment_name must match"):
+        create_job(
+            db_session,
+            agent_id=agent.id,
+            job_type="runtime.compose.start_deployment",
+            payload={
+                "deployment_id": str(deployment.id),
+                "deployment_name": "different-name",
+                "runtime_deployment_id": "whoami-demo",
+                "template_id": "whoami",
+            },
+            deployment_id=deployment.id,
+        )
+
+    with pytest.raises(JobValidationError, match="runtime_deployment_id must match"):
+        create_job(
+            db_session,
+            agent_id=agent.id,
+            job_type="runtime.compose.start_deployment",
+            payload={
+                "deployment_id": str(deployment.id),
+                "deployment_name": "whoami-demo",
+                "runtime_deployment_id": "different-runtime-id",
+                "template_id": "whoami",
+            },
+            deployment_id=deployment.id,
         )
 
 

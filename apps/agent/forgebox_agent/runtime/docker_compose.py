@@ -275,6 +275,101 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
             log_messages=log_messages,
         )
 
+    def refresh_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        if not self.enabled:
+            return self._disabled_result()
+
+        resolved = self._resolve_deployment_target(deployment_name)
+        if isinstance(resolved, RuntimeActionResult):
+            return resolved
+        compose_project_dir, compose_file = resolved
+
+        if not compose_project_dir.exists() or not compose_file.exists():
+            return RuntimeActionResult(
+                success=True,
+                message="Deployment is missing from the agent runtime directory.",
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+                deployment_name=deployment_name,
+                project_name=deployment_name,
+                status="missing",
+                services=[],
+                details={
+                    "template_id": template_id,
+                    "runtime_deployment_id": deployment_name,
+                    "working_directory": str(compose_project_dir),
+                    "compose_file": str(compose_file),
+                },
+                log_messages=[f"Compose file {compose_file} does not exist."],
+            )
+
+        ps_result = self._run(self._compose_command_for(deployment_name, compose_file, ["ps"]))
+        log_messages = self._command_logs(ps_result)
+        if not ps_result.succeeded:
+            return self._failure_result(
+                "Deployment refresh failed.",
+                ps_result,
+                log_messages,
+                project_name=deployment_name,
+                compose_file=compose_file,
+                working_directory=compose_project_dir,
+                deployment_name=deployment_name,
+            )
+
+        runtime_status, services = self._parse_compose_ps_output(deployment_name, ps_result.stdout)
+        return RuntimeActionResult(
+            success=True,
+            message="Deployment status refreshed.",
+            runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            deployment_name=deployment_name,
+            project_name=deployment_name,
+            status=runtime_status,
+            services=services,
+            details={
+                "template_id": template_id,
+                "runtime_deployment_id": deployment_name,
+                "working_directory": str(compose_project_dir),
+                "compose_file": str(compose_file),
+                "status": runtime_status,
+            },
+            log_messages=log_messages,
+        )
+
+    def start_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        return self._run_lifecycle_compose_command(
+            deployment_name,
+            template_id,
+            action="start",
+            success_message="Deployment started.",
+            target_status="running",
+        )
+
+    def stop_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        return self._run_lifecycle_compose_command(
+            deployment_name,
+            template_id,
+            action="stop",
+            success_message="Deployment stopped.",
+            target_status="stopped",
+        )
+
+    def restart_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        return self._run_lifecycle_compose_command(
+            deployment_name,
+            template_id,
+            action="restart",
+            success_message="Deployment restarted.",
+            target_status="running",
+        )
+
+    def remove_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        return self._run_lifecycle_compose_command(
+            deployment_name,
+            template_id,
+            action="down",
+            success_message="Deployment removed.",
+            target_status="removed",
+        )
+
     def stop_smoke_app(self) -> RuntimeActionResult:
         if not self.enabled:
             return self._disabled_result()
@@ -345,6 +440,69 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
             log_messages=log_messages,
         )
 
+    def _run_lifecycle_compose_command(
+        self,
+        deployment_name: str,
+        template_id: str | None,
+        *,
+        action: str,
+        success_message: str,
+        target_status: str,
+    ) -> RuntimeActionResult:
+        if not self.enabled:
+            return self._disabled_result()
+
+        resolved = self._resolve_deployment_target(deployment_name)
+        if isinstance(resolved, RuntimeActionResult):
+            return resolved
+        compose_project_dir, compose_file = resolved
+        if not compose_project_dir.exists() or not compose_file.exists():
+            return RuntimeActionResult(
+                success=False,
+                message=f"Compose file not found for deployment {action} operation.",
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+                deployment_name=deployment_name,
+                project_name=deployment_name,
+                details={
+                    "template_id": template_id,
+                    "runtime_deployment_id": deployment_name,
+                    "working_directory": str(compose_project_dir),
+                    "compose_file": str(compose_file),
+                },
+                log_messages=[f"Compose file {compose_file} does not exist."],
+            )
+
+        command_result = self._run(self._compose_command_for(deployment_name, compose_file, [action]))
+        log_messages = self._command_logs(command_result)
+        if not command_result.succeeded:
+            return self._failure_result(
+                f"Deployment {action} failed.",
+                command_result,
+                log_messages,
+                project_name=deployment_name,
+                compose_file=compose_file,
+                working_directory=compose_project_dir,
+                deployment_name=deployment_name,
+                status=target_status,
+            )
+
+        return RuntimeActionResult(
+            success=True,
+            message=success_message,
+            runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            deployment_name=deployment_name,
+            project_name=deployment_name,
+            status=target_status,
+            services=[],
+            details={
+                "template_id": template_id,
+                "runtime_deployment_id": deployment_name,
+                "working_directory": str(compose_project_dir),
+                "compose_file": str(compose_file),
+            },
+            log_messages=log_messages,
+        )
+
     def _run(self, args: list[str]) -> CommandResult:
         return self.command_runner(list(args), self.timeout_seconds)
 
@@ -375,6 +533,33 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         compose_project_dir.mkdir(parents=True, exist_ok=True)
         return compose_project_dir
 
+    def _resolve_deployment_target(self, deployment_name: str) -> tuple[Path, Path] | RuntimeActionResult:
+        try:
+            validate_template_deployment_name(deployment_name)
+        except ValueError as exc:
+            return RuntimeActionResult(
+                success=False,
+                message=str(exc),
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            )
+
+        compose_project_dir = self._compose_project_dir_for(deployment_name)
+        compose_file = self._compose_file_for(deployment_name)
+        if not self._path_is_within_runtime_dir(compose_project_dir) or not self._path_is_within_runtime_dir(compose_file):
+            return RuntimeActionResult(
+                success=False,
+                message="Resolved compose project directory escapes the runtime directory.",
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+                deployment_name=deployment_name,
+                project_name=deployment_name,
+                details={
+                    "runtime_deployment_id": deployment_name,
+                    "working_directory": str(compose_project_dir),
+                    "compose_file": str(compose_file),
+                },
+            )
+        return compose_project_dir, compose_file
+
     def _path_is_within_runtime_dir(self, path: Path) -> bool:
         runtime_root = self.runtime_dir.resolve()
         candidate = path.resolve(strict=False)
@@ -401,6 +586,8 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         project_name: str = SMOKE_PROJECT_NAME,
         compose_file: Path | None = None,
         working_directory: Path | None = None,
+        deployment_name: str | None = None,
+        status: str | None = None,
     ) -> RuntimeActionResult:
         if command_result.timed_out:
             failure_detail = f"Command timed out after {self.timeout_seconds} seconds."
@@ -413,6 +600,9 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
             success=False,
             message=f"{message} {failure_detail}".strip(),
             runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            deployment_name=deployment_name,
+            project_name=project_name,
+            status=status,
             details={
                 "project_name": project_name,
                 "working_directory": str(working_directory or self.compose_project_dir),
@@ -433,3 +623,50 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
         if command_result.timed_out:
             messages.append("Command timed out.")
         return messages
+
+    @staticmethod
+    def _parse_compose_ps_output(project_name: str, output: str) -> tuple[str, list[dict[str, str]]]:
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if lines and lines[0].lower().startswith("name"):
+            lines = lines[1:]
+        if not lines:
+            return "stopped", []
+
+        services: list[dict[str, str]] = []
+        states: list[str] = []
+        for line in lines:
+            container_name = line.split()[0]
+            state = DockerComposeRuntimeAdapter._parse_service_state(line)
+            services.append(
+                {
+                    "name": DockerComposeRuntimeAdapter._service_name_from_container_name(project_name, container_name),
+                    "state": state,
+                }
+            )
+            states.append(state)
+
+        if any(state == "running" for state in states):
+            return "running", services
+        if services and all(state == "stopped" for state in states):
+            return "stopped", services
+        return "unknown", services
+
+    @staticmethod
+    def _parse_service_state(line: str) -> str:
+        lowered = line.lower()
+        if "running" in lowered or " up " in f" {lowered} ":
+            return "running"
+        if "exited" in lowered or "stopped" in lowered or "created" in lowered:
+            return "stopped"
+        return "unknown"
+
+    @staticmethod
+    def _service_name_from_container_name(project_name: str, container_name: str) -> str:
+        prefix = f"{project_name}-"
+        if not container_name.startswith(prefix):
+            return container_name
+        suffix = container_name[len(prefix) :]
+        parts = suffix.rsplit("-", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            return parts[0]
+        return suffix

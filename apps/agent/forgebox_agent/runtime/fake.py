@@ -28,6 +28,26 @@ class FakeRuntimeAdapter(RuntimeAdapter):
     def list_deployments(self) -> RuntimeActionResult:
         return self._not_implemented()
 
+    def refresh_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        del deployment_name, template_id
+        return self._not_implemented()
+
+    def start_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        del deployment_name, template_id
+        return self._not_implemented()
+
+    def stop_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        del deployment_name, template_id
+        return self._not_implemented()
+
+    def restart_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        del deployment_name, template_id
+        return self._not_implemented()
+
+    def remove_deployment(self, deployment_name: str, template_id: str | None = None) -> RuntimeActionResult:
+        del deployment_name, template_id
+        return self._not_implemented()
+
     def stop_smoke_app(self) -> RuntimeActionResult:
         return self._not_implemented()
 

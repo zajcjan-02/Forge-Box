@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.models.agent import Agent
 from app.models.node import Node
-from app.services.deployments import create_pending_smoke_deployment
+from app.services.agents import AgentNotFoundError
+from app.services.app_templates import create_template_deployment_job
+from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.token_utils import hash_token
 
 
@@ -76,6 +78,168 @@ def test_missing_deployment_endpoints_return_404(client: TestClient) -> None:
     assert client.get(f"/api/v1/deployments/{missing_id}").status_code == 404
     assert client.get(f"/api/v1/deployments/{missing_id}/events").status_code == 404
     assert client.get(f"/api/v1/deployments/{missing_id}/jobs").status_code == 404
+
+
+def test_deployment_refresh_helper_creates_refresh_job_and_marks_refreshing(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/refresh")
+    detail_response = client.get(f"/api/v1/deployments/{deployment.id}")
+    events_response = client.get(f"/api/v1/deployments/{deployment.id}/events")
+
+    assert response.status_code == 201
+    assert response.json()["job"]["type"] == "runtime.compose.refresh_deployment"
+    assert response.json()["deployment"]["status"] == "refreshing"
+    assert detail_response.json()["status"] == "refreshing"
+    assert response.json()["job"]["payload"] == {
+        "deployment_id": str(deployment.id),
+        "deployment_name": "forgebox-smoke-app",
+        "runtime_deployment_id": "forgebox-smoke-app",
+    }
+    assert "status_changed" in [event["event_type"] for event in events_response.json()]
+
+
+def test_deployment_start_helper_creates_start_job_for_stopped_template_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+    mark_deployment_status(db_session, deployment.id, "stopped")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/start")
+    events_response = client.get(f"/api/v1/deployments/{deployment.id}/events")
+
+    assert response.status_code == 201
+    assert response.json()["job"]["type"] == "runtime.compose.start_deployment"
+    assert response.json()["job"]["deployment_id"] == str(deployment.id)
+    assert response.json()["job"]["payload"] == {
+        "deployment_id": str(deployment.id),
+        "deployment_name": "whoami-demo",
+        "runtime_deployment_id": "whoami-demo",
+        "template_id": "whoami",
+    }
+    assert response.json()["deployment"]["status"] == "stopped"
+    assert "job_created" in [event["event_type"] for event in events_response.json()]
+
+
+def test_deployment_start_helper_rejects_running_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "running")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/start")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Already running."
+
+
+def test_deployment_stop_helper_creates_stop_job_for_running_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "running")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/stop")
+
+    assert response.status_code == 201
+    assert response.json()["job"]["type"] == "runtime.compose.stop_deployment"
+    assert response.json()["deployment"]["status"] == "running"
+
+
+def test_deployment_stop_helper_rejects_stopped_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "stopped")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/stop")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Already stopped."
+
+
+def test_deployment_restart_helper_creates_restart_job_and_marks_restarting(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "running")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/restart")
+    detail_response = client.get(f"/api/v1/deployments/{deployment.id}")
+
+    assert response.status_code == 201
+    assert response.json()["job"]["type"] == "runtime.compose.restart_deployment"
+    assert response.json()["deployment"]["status"] == "restarting"
+    assert detail_response.json()["status"] == "restarting"
+
+
+def test_deployment_remove_helper_creates_remove_job_and_marks_removing(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "running")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/remove")
+    detail_response = client.get(f"/api/v1/deployments/{deployment.id}")
+
+    assert response.status_code == 201
+    assert response.json()["job"]["type"] == "runtime.compose.remove_deployment"
+    assert response.json()["deployment"]["status"] == "removing"
+    assert detail_response.json()["status"] == "removing"
+
+
+def test_deployment_remove_helper_rejects_already_removed_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "removed")
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/remove")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Already removed."
+
+
+def test_deployment_lifecycle_helper_returns_404_when_linked_agent_is_missing(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+
+    def _raise_agent_not_found(*args, **kwargs):
+        raise AgentNotFoundError("Agent not found.")
+
+    monkeypatch.setattr("app.services.deployments._get_agent_with_node", _raise_agent_not_found)
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/refresh")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Agent not found."
 
 
 def test_deployment_jobs_endpoint_returns_only_linked_jobs(
@@ -289,6 +453,31 @@ def test_runtime_helper_endpoints_reject_unsafe_payloads(
     agent, _ = _create_agent(db_session)
 
     response = client.post(f"/api/v1/runtime/agents/{agent.id}/{path_suffix}", json=payload)
+
+    assert response.status_code == 422
+    assert "token_hash" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("action", "payload"),
+    [
+        ("refresh", {"compose_yaml": "services: {}"}),
+        ("start", {"image": "nginx:latest"}),
+        ("stop", {"ports": ["80:80"]}),
+        ("restart", {"volumes": ["/:/host"]}),
+        ("remove", {"env": {"A": "B"}}),
+    ],
+)
+def test_deployment_lifecycle_endpoints_reject_unsafe_payloads(
+    client: TestClient,
+    db_session: Session,
+    action: str,
+    payload: dict[str, object],
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+
+    response = client.post(f"/api/v1/deployments/{deployment.id}/{action}", json=payload)
 
     assert response.status_code == 422
     assert "token_hash" not in response.text

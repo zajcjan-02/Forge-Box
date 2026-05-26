@@ -24,6 +24,7 @@ from app.services.job_constants import (
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
+    RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
     TERMINAL_JOB_STATUSES,
 )
 from app.services.job_exceptions import JobAccessError, JobConflictError, JobNotFoundError, JobValidationError
@@ -392,18 +393,26 @@ def _resolve_linked_deployment_id(
     deployment_id: UUID | None,
 ) -> UUID | None:
     payload_deployment_id = None
+    requires_linked_deployment = job_type in (
+        {JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE} | RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES
+    )
 
-    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
-        template_id = str(payload.get("template_id", "")).strip()
-        if get_app_template(template_id) is None:
-            raise JobValidationError("Unknown app template.")
-
+    if requires_linked_deployment:
         raw_payload_deployment_id = payload.get("deployment_id")
         if raw_payload_deployment_id is not None:
             try:
                 payload_deployment_id = UUID(raw_payload_deployment_id)
             except (TypeError, ValueError) as exc:
                 raise JobValidationError("deployment_id must be a valid UUID.") from exc
+
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+        template_id = str(payload.get("template_id", "")).strip()
+        if get_app_template(template_id) is None:
+            raise JobValidationError("Unknown app template.")
+    elif job_type in RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES:
+        template_id = payload.get("template_id")
+        if template_id is not None and get_app_template(str(template_id).strip()) is None:
+            raise JobValidationError("Unknown app template.")
 
     if deployment_id is not None and payload_deployment_id is not None and deployment_id != payload_deployment_id:
         raise JobValidationError("deployment_id must match the linked deployment.")
@@ -417,4 +426,43 @@ def _resolve_linked_deployment_id(
         raise JobValidationError("deployment_id must refer to an existing deployment.")
     if deployment.agent_id != agent.id or deployment.node_id != agent.node_id:
         raise JobValidationError("deployment_id must belong to the target agent.")
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+        _validate_template_deploy_job_matches_deployment(payload=payload, deployment=deployment)
+    elif job_type in RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES:
+        _validate_lifecycle_job_matches_deployment(payload=payload, deployment=deployment)
     return linked_deployment_id
+
+
+def _validate_template_deploy_job_matches_deployment(
+    *,
+    payload: dict[str, Any],
+    deployment: Deployment,
+) -> None:
+    deployment_name = str(payload.get("deployment_name", "")).strip()
+    if deployment_name and deployment_name != deployment.name:
+        raise JobValidationError("deployment_name must match the linked deployment.")
+
+    template_id = str(payload.get("template_id", "")).strip()
+    metadata_template_id = deployment.metadata_json.get("template_id") if isinstance(deployment.metadata_json, dict) else None
+    if isinstance(metadata_template_id, str) and metadata_template_id != template_id:
+        raise JobValidationError("template_id must match the linked deployment.")
+
+
+def _validate_lifecycle_job_matches_deployment(
+    *,
+    payload: dict[str, Any],
+    deployment: Deployment,
+) -> None:
+    deployment_name = str(payload.get("deployment_name", "")).strip()
+    if deployment_name != deployment.name:
+        raise JobValidationError("deployment_name must match the linked deployment.")
+
+    runtime_deployment_id = payload.get("runtime_deployment_id")
+    expected_runtime_deployment_id = deployment.runtime_deployment_id or deployment.name
+    if runtime_deployment_id is not None and str(runtime_deployment_id).strip() != expected_runtime_deployment_id:
+        raise JobValidationError("runtime_deployment_id must match the linked deployment.")
+
+    template_id = payload.get("template_id")
+    metadata_template_id = deployment.metadata_json.get("template_id") if isinstance(deployment.metadata_json, dict) else None
+    if template_id is not None and metadata_template_id is not None and str(template_id).strip() != str(metadata_template_id):
+        raise JobValidationError("template_id must match the linked deployment.")

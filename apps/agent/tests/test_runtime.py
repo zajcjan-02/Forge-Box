@@ -36,6 +36,11 @@ def test_fake_runtime_adapter_methods_do_not_call_subprocess(monkeypatch) -> Non
     for result in (
         adapter.deploy_smoke_app(),
         adapter.list_deployments(),
+        adapter.refresh_deployment("whoami-demo"),
+        adapter.start_deployment("whoami-demo"),
+        adapter.stop_deployment("whoami-demo"),
+        adapter.restart_deployment("whoami-demo"),
+        adapter.remove_deployment("whoami-demo"),
         adapter.stop_smoke_app(),
         adapter.remove_smoke_app(),
     ):

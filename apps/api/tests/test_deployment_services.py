@@ -13,6 +13,7 @@ from app.services.deployment_exceptions import (
 )
 from app.services.deployments import (
     add_deployment_event,
+    create_deployment_lifecycle_job,
     create_pending_smoke_deployment,
     create_runtime_job_for_agent,
     get_deployment_events,
@@ -175,6 +176,34 @@ def test_missing_deployment_events_raise_not_found(db_session: Session) -> None:
         get_deployment_events(db_session, uuid4())
 
 
+def test_create_deployment_lifecycle_job_creates_safe_payload_and_marks_requested_state(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+    mark_deployment_status(db_session, deployment.id, "running")
+
+    updated_deployment, job = create_deployment_lifecycle_job(db_session, deployment.id, "restart")
+    events = get_deployment_events(db_session, deployment.id)
+
+    assert updated_deployment.status == "restarting"
+    assert job.type == "runtime.compose.restart_deployment"
+    assert job.deployment_id == deployment.id
+    assert job.payload_json == {
+        "deployment_id": str(deployment.id),
+        "deployment_name": "whoami-demo",
+        "runtime_deployment_id": "whoami-demo",
+        "template_id": "whoami",
+    }
+    assert events[-2].event_type == "status_changed"
+    assert events[-1].event_type == "job_created"
+
+
 @pytest.mark.parametrize(
     ("job_type", "handler", "handler_arg", "expected_status"),
     [
@@ -311,3 +340,195 @@ def test_runtime_job_completion_sanitizes_deployment_metadata_and_events(db_sess
     assert "[redacted-token]" in str(updated_deployment.metadata_json)
     assert "fb_agent_secret" not in str(updated_deployment.metadata_json)
     assert "fb_join_secret" not in str(events)
+
+
+@pytest.mark.parametrize(
+    ("action", "initial_status", "result", "expected_status"),
+    [
+        (
+            "refresh",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment refreshed.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "running",
+                "services": [{"name": "whoami", "state": "running"}],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "running",
+        ),
+        (
+            "refresh",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment refreshed.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "stopped",
+                "services": [{"name": "whoami", "state": "stopped"}],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "stopped",
+        ),
+        (
+            "refresh",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment refreshed.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "missing",
+                "services": [],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "unknown",
+        ),
+        (
+            "start",
+            "stopped",
+            {
+                "success": True,
+                "message": "Deployment started.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "running",
+                "services": [{"name": "whoami", "state": "running"}],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "running",
+        ),
+        (
+            "stop",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment stopped.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "stopped",
+                "services": [{"name": "whoami", "state": "stopped"}],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "stopped",
+        ),
+        (
+            "restart",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment restarted.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "running",
+                "services": [{"name": "whoami", "state": "running"}],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "running",
+        ),
+        (
+            "remove",
+            "running",
+            {
+                "success": True,
+                "message": "Deployment removed.",
+                "runtime": "docker_compose",
+                "deployment_name": "forgebox-smoke-app",
+                "project_name": "forgebox-smoke-app",
+                "status": "removed",
+                "services": [],
+                "details": {
+                    "runtime_deployment_id": "forgebox-smoke-app",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+                },
+            },
+            "removed",
+        ),
+    ],
+)
+def test_lifecycle_job_terminal_states_update_linked_deployments(
+    db_session: Session,
+    action: str,
+    initial_status: str,
+    result: dict[str, object],
+    expected_status: str,
+) -> None:
+    agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, initial_status)
+    deployment, job = create_deployment_lifecycle_job(db_session, deployment.id, action)
+
+    poll_next_job_for_agent(db_session, agent_id=agent.id, agent_token=token)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    complete_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=job.id,
+        result=result,
+    )
+
+    updated_deployment = db_session.get(type(deployment), deployment.id)
+    events = get_deployment_events(db_session, deployment.id)
+
+    assert updated_deployment is not None
+    assert updated_deployment.status == expected_status
+    assert any(event.event_type == "runtime_reported" for event in events)
+    assert any(event.event_type == "status_changed" for event in events)
+    if expected_status == "removed":
+        assert updated_deployment.removed_at is not None
+
+
+def test_lifecycle_job_failure_marks_deployment_failed_and_records_error_events(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "running")
+    deployment, job = create_deployment_lifecycle_job(db_session, deployment.id, "restart")
+
+    poll_next_job_for_agent(db_session, agent_id=agent.id, agent_token=token)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=job.id,
+        error_message="fb_agent_secret restart failed",
+    )
+
+    updated_deployment = db_session.get(type(deployment), deployment.id)
+    events = get_deployment_events(db_session, deployment.id)
+
+    assert updated_deployment is not None
+    assert updated_deployment.status == "failed"
+    assert "[redacted-token]" in str(updated_deployment.metadata_json)
+    assert any(event.event_type == "runtime_reported" and event.level == "error" for event in events)
+    assert any(event.event_type == "status_changed" and event.level == "error" for event in events)

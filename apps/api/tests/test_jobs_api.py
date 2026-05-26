@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.models.agent import Agent
 from app.models.node import Node
+from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.token_utils import hash_token
 
 
@@ -120,6 +121,30 @@ def test_runtime_capabilities_job_is_accepted_with_empty_payload(
     assert response.json()["payload"] == {}
 
 
+def test_lifecycle_job_is_accepted_with_safe_payload(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+    mark_deployment_status(db_session, deployment.id, "stopped")
+
+    response = _create_job(
+        client,
+        agent_id=agent.id,
+        job_type="runtime.compose.start_deployment",
+        payload={
+            "deployment_id": str(deployment.id),
+            "deployment_name": "forgebox-smoke-app",
+            "runtime_deployment_id": "forgebox-smoke-app",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["type"] == "runtime.compose.start_deployment"
+    assert response.json()["deployment_id"] == str(deployment.id)
+
+
 @pytest.mark.parametrize(
     ("job_type", "payload", "expected_fragment"),
     [
@@ -131,6 +156,7 @@ def test_runtime_capabilities_job_is_accepted_with_empty_payload(
         ("runtime.compose.deploy_smoke_app", {"ports": ["80:80"]}, "ports"),
         ("runtime.compose.deploy_smoke_app", {"volumes": ["/:/host"]}, "volumes"),
         ("runtime.compose.deploy_smoke_app", {"name": "smoke-app"}, "empty JSON object"),
+        ("runtime.compose.start_deployment", {"command": "docker run nginx"}, "command"),
     ],
 )
 def test_runtime_job_creation_rejects_unknown_types_and_dangerous_payloads(

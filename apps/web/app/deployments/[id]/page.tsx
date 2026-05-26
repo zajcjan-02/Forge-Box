@@ -19,9 +19,16 @@ type DeploymentDetailPageProps = {
   }>;
 };
 
-const STOPPABLE_STATUSES = new Set(["pending", "deploying", "running", "failed", "unknown"]);
-const REMOVABLE_STATUSES = new Set(["pending", "deploying", "running", "stopped", "failed", "unknown"]);
-const SMOKE_DEPLOYMENT_NAME = "forgebox-smoke-app";
+const STARTABLE_STATUSES = new Set(["stopped", "failed", "unknown"]);
+const STOPPABLE_STATUSES = new Set(["running", "unknown"]);
+const RESTARTABLE_STATUSES = new Set(["running", "unknown"]);
+const LIFECYCLE_JOB_TYPES = new Set([
+  "runtime.compose.refresh_deployment",
+  "runtime.compose.start_deployment",
+  "runtime.compose.stop_deployment",
+  "runtime.compose.restart_deployment",
+  "runtime.compose.remove_deployment",
+]);
 
 export default async function DeploymentDetailPage({ params }: DeploymentDetailPageProps) {
   const { id } = await params;
@@ -38,26 +45,53 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     );
   }
 
-  const [events, jobs] = await Promise.all([
-    getDeploymentEvents(id),
-    getDeploymentJobs(id),
-  ]);
+  const [events, jobs] = await Promise.all([getDeploymentEvents(id), getDeploymentJobs(id)]);
   const actions: RuntimeActionButtonConfig[] = [];
-  const isSmokeDeployment = deployment.name === SMOKE_DEPLOYMENT_NAME;
+  const templateId = typeof deployment.metadata?.template_id === "string" ? deployment.metadata.template_id : null;
+  const lastLifecycleJob = jobs.find((job) => LIFECYCLE_JOB_TYPES.has(job.type));
 
-  if (isSmokeDeployment && STOPPABLE_STATUSES.has(deployment.status)) {
+  if (deployment.status !== "removed") {
     actions.push({
-      action: "stop" as const,
-      label: "Stop smoke app",
-      successTarget: "deployment" as const,
+      action: "refresh",
+      label: "Refresh status",
+      requestPath: "/api/deployment-actions/refresh",
+      requestBody: { deploymentId: deployment.id },
     });
   }
 
-  if (isSmokeDeployment && REMOVABLE_STATUSES.has(deployment.status)) {
+  if (STARTABLE_STATUSES.has(deployment.status)) {
     actions.push({
-      action: "remove" as const,
-      label: "Remove smoke app",
-      successTarget: "deployment" as const,
+      action: "start",
+      label: "Start",
+      requestPath: "/api/deployment-actions/start",
+      requestBody: { deploymentId: deployment.id },
+    });
+  }
+
+  if (STOPPABLE_STATUSES.has(deployment.status)) {
+    actions.push({
+      action: "stop",
+      label: "Stop",
+      requestPath: "/api/deployment-actions/stop",
+      requestBody: { deploymentId: deployment.id },
+    });
+  }
+
+  if (RESTARTABLE_STATUSES.has(deployment.status)) {
+    actions.push({
+      action: "restart",
+      label: "Restart",
+      requestPath: "/api/deployment-actions/restart",
+      requestBody: { deploymentId: deployment.id },
+    });
+  }
+
+  if (deployment.status !== "removed") {
+    actions.push({
+      action: "remove",
+      label: "Remove",
+      requestPath: "/api/deployment-actions/remove",
+      requestBody: { deploymentId: deployment.id },
     });
   }
 
@@ -65,7 +99,7 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     <div className="space-y-6">
       <PageHeader
         title={deployment.name}
-        description="Deployment overview, runtime metadata, linked jobs, and event history for the current deployment record."
+        description="Deployment overview, lifecycle actions, linked jobs, runtime metadata, and event history for the current deployment record."
         actions={
           <Link href="/deployments" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
             Back to deployments
@@ -73,7 +107,7 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
         }
       />
       <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-        <Card title="Overview" description="Current tracked state and linked infrastructure records.">
+        <Card title="Overview" description="Current tracked state, lifecycle summary, and linked infrastructure records.">
           <dl className="grid gap-4 sm:grid-cols-2">
             <div>
               <dt className="text-xs uppercase tracking-wide text-slate-500">Deployment ID</dt>
@@ -136,14 +170,37 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
               <dt className="text-xs uppercase tracking-wide text-slate-500">Removed</dt>
               <dd className="mt-1 text-sm text-slate-300">{`Removed at: ${deployment.removed_at ?? "not removed"}`}</dd>
             </div>
+            {templateId ? (
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Template ID</dt>
+                <dd className="mt-1 font-mono text-xs text-slate-300">{`Template ID: ${templateId}`}</dd>
+              </div>
+            ) : null}
+            {lastLifecycleJob ? (
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Last lifecycle job</dt>
+                <dd className="mt-1 text-sm text-slate-200">
+                  <Link href={`/jobs/${lastLifecycleJob.id}`} className="text-sky-300 hover:text-sky-200">
+                    {lastLifecycleJob.type}
+                  </Link>
+                </dd>
+              </div>
+            ) : null}
           </dl>
         </Card>
-        <Card title="Actions" description="Only the Stage 5 smoke deployment currently has stop and remove actions.">
-          {actions.length === 0 ? (
-            <EmptyState title="No actions available for this deployment." />
-          ) : (
-            <RuntimeActionButtons agentId={deployment.agent_id} actions={actions} />
-          )}
+        <Card title="Actions" description="Queue a safe lifecycle job for this ForgeBox-owned deployment and review the returned links.">
+          <div className="space-y-4">
+            {deployment.status === "removed" ? (
+              <div className="rounded-2xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+                Removed deployments cannot be started unless redeploy is implemented later.
+              </div>
+            ) : null}
+            {actions.length === 0 ? (
+              <EmptyState title="No actions available for this deployment." />
+            ) : (
+              <RuntimeActionButtons actions={actions} />
+            )}
+          </div>
         </Card>
       </div>
       <Card title="Runtime Metadata" description="Sanitized runtime metadata stored for this deployment record.">

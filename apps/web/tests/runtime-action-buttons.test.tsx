@@ -7,75 +7,73 @@ import {
   type RuntimeActionButtonConfig,
 } from "../components/runtime-action-buttons";
 
-const push = vi.fn();
-
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({
-    push,
-  }),
-}));
-
 describe("RuntimeActionButtons", () => {
   beforeEach(() => {
-    push.mockReset();
     vi.stubGlobal("fetch", vi.fn());
   });
 
   it.each<
-    [string, RuntimeActionButtonConfig, Record<string, unknown>, string]
+    [string, RuntimeActionButtonConfig, Record<string, unknown>, string, string]
   >([
     [
       "inspect",
-      { action: "inspect", label: "Inspect runtime capabilities", successTarget: "job" },
+      {
+        action: "inspect",
+        label: "Inspect runtime capabilities",
+        requestPath: "/api/runtime-actions/inspect",
+        requestBody: { agentId: "agent-1" },
+      },
       { job: { id: "job-1" } },
+      "View job",
       "/jobs/job-1",
     ],
     [
       "deploy",
-      { action: "deploy", label: "Deploy smoke app", successTarget: "deployment" },
-      { deployment: { id: "deployment-1" } },
+      {
+        action: "deploy",
+        label: "Deploy smoke app",
+        requestPath: "/api/runtime-actions/deploy",
+        requestBody: { agentId: "agent-1" },
+      },
+      { job: { id: "job-2" }, deployment: { id: "deployment-1" } },
+      "View deployment",
       "/deployments/deployment-1",
     ],
     [
-      "list",
-      { action: "list", label: "List smoke deployments", successTarget: "job" },
-      { job: { id: "job-2" } },
-      "/jobs/job-2",
-    ],
-    [
-      "stop",
-      { action: "stop", label: "Stop smoke app", successTarget: "deployment" },
-      { deployment: { id: "deployment-2" } },
+      "refresh",
+      {
+        action: "refresh",
+        label: "Refresh status",
+        requestPath: "/api/deployment-actions/refresh",
+        requestBody: { deploymentId: "deployment-2" },
+      },
+      { job: { id: "job-3" }, deployment: { id: "deployment-2" } },
+      "View deployment",
       "/deployments/deployment-2",
     ],
-    [
-      "remove",
-      { action: "remove", label: "Remove smoke app", successTarget: "deployment" },
-      { deployment: { id: "deployment-3" } },
-      "/deployments/deployment-3",
-    ],
-  ])("calls the %s helper route and navigates on success", async (_name, action, payload, expectedPath) => {
+  ])("calls the %s helper route and shows returned links", async (_name, action, payload, linkLabel, expectedPath) => {
     vi.mocked(fetch).mockResolvedValue({
       ok: true,
       json: async () => payload,
     } as Response);
     const user = userEvent.setup();
 
-    render(<RuntimeActionButtons agentId="agent-1" actions={[action]} />);
+    render(<RuntimeActionButtons actions={[action]} />);
 
     await user.click(screen.getByRole("button", { name: action.label }));
 
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(
-        `/api/runtime-actions/${action.action}`,
+        action.requestPath,
         expect.objectContaining({
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ agentId: "agent-1" }),
+          body: JSON.stringify(action.requestBody ?? {}),
         }),
       );
     });
-    expect(push).toHaveBeenCalledWith(expectedPath);
+    expect(await screen.findByRole("status")).toHaveTextContent(`${action.label} queued.`);
+    expect(screen.getByRole("link", { name: linkLabel })).toHaveAttribute("href", expectedPath);
   });
 
   it("renders readable errors", async () => {
@@ -87,12 +85,12 @@ describe("RuntimeActionButtons", () => {
 
     render(
       <RuntimeActionButtons
-        agentId="agent-1"
         actions={[
           {
             action: "inspect",
             label: "Inspect runtime capabilities",
-            successTarget: "job",
+            requestPath: "/api/runtime-actions/inspect",
+            requestBody: { agentId: "agent-1" },
           },
         ]}
       />,

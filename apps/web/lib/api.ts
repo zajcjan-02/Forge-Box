@@ -209,6 +209,36 @@ export async function removeSmokeApp(agentId: string) {
   );
 }
 
+export async function refreshDeployment(id: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(`/api/v1/deployments/${id}/refresh`, {
+    method: "POST",
+  });
+}
+
+export async function startDeployment(id: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(`/api/v1/deployments/${id}/start`, {
+    method: "POST",
+  });
+}
+
+export async function stopDeployment(id: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(`/api/v1/deployments/${id}/stop`, {
+    method: "POST",
+  });
+}
+
+export async function restartDeployment(id: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(`/api/v1/deployments/${id}/restart`, {
+    method: "POST",
+  });
+}
+
+export async function removeDeployment(id: string) {
+  return requestJson<RuntimeDeploymentJobResponse>(`/api/v1/deployments/${id}/remove`, {
+    method: "POST",
+  });
+}
+
 export async function createJob(
   agentId: string,
   type: string,

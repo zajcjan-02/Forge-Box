@@ -27,5 +27,9 @@ class RuntimeActionResult(BaseModel):
     success: bool
     message: str
     runtime: Literal["docker_compose", "unknown"] = RUNTIME_NAME_DOCKER_COMPOSE
+    deployment_name: str | None = None
+    project_name: str | None = None
+    status: str | None = None
+    services: list[dict[str, Any]] | None = None
     details: dict[str, Any] = Field(default_factory=dict)
     log_messages: list[str] = Field(default_factory=list)

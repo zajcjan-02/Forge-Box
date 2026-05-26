@@ -16,8 +16,10 @@ from app.schemas.job import JobRead
 DeploymentStatusValue = Literal[
     "pending",
     "deploying",
+    "refreshing",
     "running",
     "stopped",
+    "restarting",
     "failed",
     "removing",
     "removed",

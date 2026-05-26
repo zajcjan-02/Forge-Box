@@ -127,12 +127,12 @@ export default async function AgentDetailPage({ params }: AgentDetailPageProps) 
           <div className="space-y-3">
             <h2 className="text-lg font-semibold text-white">Runtime</h2>
             <RuntimeActionButtons
-              agentId={agent.id}
               actions={[
                 {
                   action: "inspect",
                   label: "Inspect runtime capabilities",
-                  successTarget: "job",
+                  requestPath: "/api/runtime-actions/inspect",
+                  requestBody: { agentId: agent.id },
                 },
               ]}
             />
@@ -140,27 +140,30 @@ export default async function AgentDetailPage({ params }: AgentDetailPageProps) 
           <div className="space-y-3">
             <h2 className="text-lg font-semibold text-white">Smoke App Actions</h2>
             <RuntimeActionButtons
-              agentId={agent.id}
               actions={[
                 {
                   action: "deploy",
                   label: "Deploy smoke app",
-                  successTarget: "deployment",
+                  requestPath: "/api/runtime-actions/deploy",
+                  requestBody: { agentId: agent.id },
                 },
                 {
                   action: "list",
                   label: "List smoke deployments",
-                  successTarget: "job",
+                  requestPath: "/api/runtime-actions/list",
+                  requestBody: { agentId: agent.id },
                 },
                 {
                   action: "stop",
                   label: "Stop smoke app",
-                  successTarget: "deployment",
+                  requestPath: "/api/runtime-actions/stop",
+                  requestBody: { agentId: agent.id },
                 },
                 {
                   action: "remove",
                   label: "Remove smoke app",
-                  successTarget: "deployment",
+                  requestPath: "/api/runtime-actions/remove",
+                  requestBody: { agentId: agent.id },
                 },
               ]}
             />

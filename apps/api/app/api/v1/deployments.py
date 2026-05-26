@@ -1,15 +1,21 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
-from app.schemas.deployment import DeploymentEventRead, DeploymentRead
+from app.schemas.deployment import (
+    DeploymentEventRead,
+    DeploymentRead,
+    RuntimeDeploymentJobResponse,
+    RuntimeHelperRequest,
+)
 from app.schemas.job import JobListItem
 from app.services.deployments import (
     DEFAULT_DEPLOYMENTS_LIMIT,
+    create_deployment_lifecycle_job,
     get_deployment,
     get_deployment_events,
     get_deployment_jobs,
@@ -68,5 +74,95 @@ def get_deployment_jobs_endpoint(
 ) -> list[JobListItem]:
     try:
         return get_deployment_jobs(db, deployment_id)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/refresh",
+    response_model=RuntimeDeploymentJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def refresh_deployment_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: RuntimeHelperRequest | None = Body(default=None),
+) -> RuntimeDeploymentJobResponse:
+    del payload
+    try:
+        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "refresh")
+        return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/start",
+    response_model=RuntimeDeploymentJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def start_deployment_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: RuntimeHelperRequest | None = Body(default=None),
+) -> RuntimeDeploymentJobResponse:
+    del payload
+    try:
+        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "start")
+        return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/stop",
+    response_model=RuntimeDeploymentJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def stop_deployment_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: RuntimeHelperRequest | None = Body(default=None),
+) -> RuntimeDeploymentJobResponse:
+    del payload
+    try:
+        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "stop")
+        return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/restart",
+    response_model=RuntimeDeploymentJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def restart_deployment_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: RuntimeHelperRequest | None = Body(default=None),
+) -> RuntimeDeploymentJobResponse:
+    del payload
+    try:
+        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "restart")
+        return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/remove",
+    response_model=RuntimeDeploymentJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def remove_deployment_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: RuntimeHelperRequest | None = Body(default=None),
+) -> RuntimeDeploymentJobResponse:
+    del payload
+    try:
+        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "remove")
+        return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)

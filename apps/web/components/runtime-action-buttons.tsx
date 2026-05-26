@@ -1,21 +1,28 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useState } from "react";
 
 import { Button } from "./ui/Button";
 
-type RuntimeActionKind = "inspect" | "deploy" | "list" | "stop" | "remove";
-type RuntimeSuccessTarget = "job" | "deployment";
+type RuntimeActionKind =
+  | "inspect"
+  | "deploy"
+  | "list"
+  | "refresh"
+  | "start"
+  | "stop"
+  | "restart"
+  | "remove";
 
 export type RuntimeActionButtonConfig = {
   action: RuntimeActionKind;
   label: string;
-  successTarget: RuntimeSuccessTarget;
+  requestPath: string;
+  requestBody?: Record<string, string>;
 };
 
 type RuntimeActionButtonsProps = {
-  agentId: string;
   actions: RuntimeActionButtonConfig[];
 };
 
@@ -23,8 +30,17 @@ const ACTION_VARIANTS: Record<RuntimeActionKind, "primary" | "secondary" | "dang
   inspect: "secondary",
   deploy: "primary",
   list: "ghost",
+  refresh: "secondary",
+  start: "primary",
   stop: "secondary",
+  restart: "secondary",
   remove: "danger",
+};
+
+type ActionSuccessState = {
+  label: string;
+  jobId: string | null;
+  deploymentId: string | null;
 };
 
 function getErrorMessage(payload: unknown, fallback: string): string {
@@ -37,22 +53,23 @@ function getErrorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-export function RuntimeActionButtons({ agentId, actions }: RuntimeActionButtonsProps) {
-  const router = useRouter();
+export function RuntimeActionButtons({ actions }: RuntimeActionButtonsProps) {
   const [pendingAction, setPendingAction] = useState<RuntimeActionKind | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successState, setSuccessState] = useState<ActionSuccessState | null>(null);
 
   async function runAction(config: RuntimeActionButtonConfig) {
     setPendingAction(config.action);
     setErrorMessage(null);
+    setSuccessState(null);
 
     try {
-      const response = await fetch(`/api/runtime-actions/${config.action}`, {
+      const response = await fetch(config.requestPath, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ agentId }),
+        body: JSON.stringify(config.requestBody ?? {}),
       });
       const payload = (await response.json().catch(() => null)) as
         | { error?: string; job?: { id?: string }; deployment?: { id?: string } }
@@ -63,17 +80,11 @@ export function RuntimeActionButtons({ agentId, actions }: RuntimeActionButtonsP
         return;
       }
 
-      if (config.successTarget === "job" && payload?.job?.id) {
-        router.push(`/jobs/${payload.job.id}`);
-        return;
-      }
-
-      if (config.successTarget === "deployment" && payload?.deployment?.id) {
-        router.push(`/deployments/${payload.deployment.id}`);
-        return;
-      }
-
-      setErrorMessage("Runtime action completed, but the UI could not determine where to navigate next.");
+      setSuccessState({
+        label: config.label,
+        jobId: payload?.job?.id ?? null,
+        deploymentId: payload?.deployment?.id ?? null,
+      });
     } catch {
       setErrorMessage("Runtime action failed.");
     } finally {
@@ -89,6 +100,29 @@ export function RuntimeActionButtons({ agentId, actions }: RuntimeActionButtonsP
           className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100"
         >
           {errorMessage}
+        </div>
+      ) : null}
+      {successState ? (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
+        >
+          <p>{`${successState.label} queued.`}</p>
+          <div className="mt-2 flex flex-wrap gap-3">
+            {successState.jobId ? (
+              <Link href={`/jobs/${successState.jobId}`} className="font-medium text-emerald-200 hover:text-white">
+                View job
+              </Link>
+            ) : null}
+            {successState.deploymentId ? (
+              <Link
+                href={`/deployments/${successState.deploymentId}`}
+                className="font-medium text-emerald-200 hover:text-white"
+              >
+                View deployment
+              </Link>
+            ) : null}
+          </div>
         </div>
       ) : null}
       <div className="flex flex-wrap gap-3">

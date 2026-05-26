@@ -21,6 +21,11 @@ JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE = "runtime.compose.deploy_template"
 JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS = "runtime.compose.list_deployments"
 JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP = "runtime.compose.stop_smoke_app"
 JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP = "runtime.compose.remove_smoke_app"
+JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT = "runtime.compose.refresh_deployment"
+JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT = "runtime.compose.start_deployment"
+JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT = "runtime.compose.stop_deployment"
+JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT = "runtime.compose.restart_deployment"
+JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT = "runtime.compose.remove_deployment"
 AGENT_JOB_TYPES = {
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
@@ -33,6 +38,11 @@ RUNTIME_JOB_TYPES = {
     JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
     JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT,
 }
 SUPPORTED_JOB_TYPES = AGENT_JOB_TYPES | RUNTIME_JOB_TYPES
 
@@ -166,6 +176,51 @@ class AgentJobRunner:
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.list_deployments())
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT:
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
+            self.client.append_job_log(identity, job.id, "info", f"Refreshing deployment {deployment_name}")
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.refresh_deployment(deployment_name, template_id),
+            )
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT:
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
+            self.client.append_job_log(identity, job.id, "info", f"Starting deployment {deployment_name}")
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.start_deployment(deployment_name, template_id),
+            )
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT:
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
+            self.client.append_job_log(identity, job.id, "info", f"Stopping deployment {deployment_name}")
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.stop_deployment(deployment_name, template_id),
+            )
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT:
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
+            self.client.append_job_log(identity, job.id, "info", f"Restarting deployment {deployment_name}")
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.restart_deployment(deployment_name, template_id),
+            )
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT:
+            deployment_name = str(job.payload["deployment_name"]).strip()
+            template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
+            self.client.append_job_log(identity, job.id, "info", f"Removing deployment {deployment_name}")
+            return self._execute_runtime_action(
+                identity,
+                job,
+                self.runtime_adapter.remove_deployment(deployment_name, template_id),
+            )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.stop_smoke_app())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
@@ -182,7 +237,7 @@ class AgentJobRunner:
             self.client.append_job_log(identity, job.id, "info", message)
         if not result.success:
             raise RuntimeJobExecutionError(result.message)
-        return result.model_dump(mode="json", exclude={"log_messages"})
+        return result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True)
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False
@@ -218,33 +273,84 @@ class AgentJobRunner:
         } and job.payload:
             raise ValueError(f"{job.type} does not accept payload fields.")
 
-        if job.type != JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+        if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
+            self._validate_template_deploy_payload(job.payload)
             return
 
+        if job.type in {
+            JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT,
+            JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT,
+            JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT,
+            JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT,
+            JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT,
+        }:
+            self._validate_deployment_lifecycle_payload(job.type, job.payload)
+            return
+
+    @staticmethod
+    def _validate_template_deploy_payload(payload: dict[str, Any]) -> None:
         allowed_keys = {"template_id", "deployment_name", "deployment_id"}
-        unknown_keys = sorted(set(job.payload) - allowed_keys)
+        unknown_keys = sorted(set(payload) - allowed_keys)
         if unknown_keys:
             raise ValueError(
                 f"runtime.compose.deploy_template payload field '{unknown_keys[0]}' is not allowed."
             )
 
-        missing_keys = [key for key in ("template_id", "deployment_name") if key not in job.payload]
+        missing_keys = [key for key in ("template_id", "deployment_name") if key not in payload]
         if missing_keys:
             raise ValueError(
                 f"runtime.compose.deploy_template payload field '{missing_keys[0]}' is required."
             )
 
-        template_id = job.payload.get("template_id")
+        template_id = payload.get("template_id")
         if not isinstance(template_id, str) or not template_id.strip():
             raise ValueError("template_id must be a non-empty string.")
         if get_template(template_id.strip()) is None:
             raise ValueError("Unknown app template.")
 
-        deployment_name = job.payload.get("deployment_name")
+        deployment_name = payload.get("deployment_name")
         if not isinstance(deployment_name, str):
             raise ValueError("deployment_name must be a string.")
         validate_template_deployment_name(deployment_name)
 
-        deployment_id = job.payload.get("deployment_id")
+        deployment_id = payload.get("deployment_id")
         if deployment_id is not None and not isinstance(deployment_id, str):
             raise ValueError("deployment_id must be a string when provided.")
+
+    @staticmethod
+    def _validate_deployment_lifecycle_payload(job_type: str, payload: dict[str, Any]) -> None:
+        allowed_keys = {"deployment_id", "deployment_name", "runtime_deployment_id", "template_id"}
+        unknown_keys = sorted(set(payload) - allowed_keys)
+        if unknown_keys:
+            raise ValueError(
+                f"{job_type} payload field '{unknown_keys[0]}' is not allowed."
+            )
+
+        missing_keys = [key for key in ("deployment_id", "deployment_name") if key not in payload]
+        if missing_keys:
+            raise ValueError(
+                f"{job_type} payload field '{missing_keys[0]}' is required."
+            )
+
+        deployment_id = payload.get("deployment_id")
+        if not isinstance(deployment_id, str) or not deployment_id.strip():
+            raise ValueError("deployment_id must be a non-empty string.")
+
+        deployment_name = payload.get("deployment_name")
+        if not isinstance(deployment_name, str):
+            raise ValueError("deployment_name must be a string.")
+        validate_template_deployment_name(deployment_name)
+
+        runtime_deployment_id = payload.get("runtime_deployment_id")
+        if runtime_deployment_id is not None:
+            if not isinstance(runtime_deployment_id, str) or not runtime_deployment_id.strip():
+                raise ValueError("runtime_deployment_id must be a non-empty string when provided.")
+            if runtime_deployment_id.strip() != deployment_name.strip():
+                raise ValueError("runtime_deployment_id must match deployment_name when provided.")
+
+        template_id = payload.get("template_id")
+        if template_id is not None:
+            if not isinstance(template_id, str) or not template_id.strip():
+                raise ValueError("template_id must be a non-empty string when provided.")
+            if get_template(template_id.strip()) is None:
+                raise ValueError("Unknown app template.")

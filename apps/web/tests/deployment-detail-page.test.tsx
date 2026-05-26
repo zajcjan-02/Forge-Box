@@ -1,52 +1,16 @@
 import { render, screen } from "@testing-library/react";
-import { vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const apiMocks = vi.hoisted(() => ({
+  getDeployment: vi.fn(),
+  getDeploymentEvents: vi.fn(),
+  getDeploymentJobs: vi.fn(),
+}));
 
 vi.mock("../lib/api", () => ({
-  getDeployment: vi.fn(async () => ({
-    id: "deployment-1",
-    node_id: "node-1",
-    agent_id: "agent-1",
-    name: "forgebox-smoke-app",
-    runtime: "docker_compose",
-    status: "running",
-    runtime_deployment_id: "forgebox-smoke-app",
-    working_directory: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
-    metadata: {
-      last_runtime_result: {
-        compose_file: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app/docker-compose.yml",
-        token_hash: "deadbeef",
-      },
-    },
-    created_at: "2026-05-23T10:00:00Z",
-    updated_at: "2026-05-23T10:05:00Z",
-    last_seen_at: "2026-05-23T10:05:00Z",
-    removed_at: null,
-  })),
-  getDeploymentEvents: vi.fn(async () => [
-    {
-      id: "event-1",
-      deployment_id: "deployment-1",
-      level: "info",
-      event_type: "runtime_reported",
-      message: "Runtime job runtime.compose.deploy_smoke_app succeeded",
-      metadata: {},
-      created_at: "2026-05-23T10:05:00Z",
-    },
-  ]),
-  getDeploymentJobs: vi.fn(async () => [
-    {
-      id: "job-1",
-      agent_id: "agent-1",
-      agent_name: "simulated-agent",
-      node_id: "node-1",
-      node_name: "simulated-node",
-      deployment_id: "deployment-1",
-      type: "runtime.compose.deploy_smoke_app",
-      status: "succeeded",
-      created_at: "2026-05-23T10:00:00Z",
-      completed_at: "2026-05-23T10:05:00Z",
-    },
-  ]),
+  getDeployment: apiMocks.getDeployment,
+  getDeploymentEvents: apiMocks.getDeploymentEvents,
+  getDeploymentJobs: apiMocks.getDeploymentJobs,
   getDeployments: vi.fn(async () => []),
   getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
@@ -76,7 +40,59 @@ vi.mock("../components/runtime-action-buttons", () => ({
 import DeploymentDetailPage from "../app/deployments/[id]/page";
 
 describe("DeploymentDetailPage", () => {
-  it("renders overview, events, linked jobs, and actions", async () => {
+  beforeEach(() => {
+    apiMocks.getDeployment.mockReset();
+    apiMocks.getDeploymentEvents.mockReset();
+    apiMocks.getDeploymentJobs.mockReset();
+  });
+
+  it("renders overview, events, linked jobs, and lifecycle actions", async () => {
+    apiMocks.getDeployment.mockResolvedValue({
+      id: "deployment-1",
+      node_id: "node-1",
+      agent_id: "agent-1",
+      name: "forgebox-smoke-app",
+      runtime: "docker_compose",
+      status: "running",
+      runtime_deployment_id: "forgebox-smoke-app",
+      working_directory: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app",
+      metadata: {
+        last_runtime_result: {
+          compose_file: "/var/lib/forgebox-agent/runtime/compose/forgebox-smoke-app/docker-compose.yml",
+          token_hash: "deadbeef",
+        },
+      },
+      created_at: "2026-05-23T10:00:00Z",
+      updated_at: "2026-05-23T10:05:00Z",
+      last_seen_at: "2026-05-23T10:05:00Z",
+      removed_at: null,
+    });
+    apiMocks.getDeploymentEvents.mockResolvedValue([
+      {
+        id: "event-1",
+        deployment_id: "deployment-1",
+        level: "info",
+        event_type: "runtime_reported",
+        message: "Runtime job runtime.compose.deploy_smoke_app succeeded",
+        metadata: {},
+        created_at: "2026-05-23T10:05:00Z",
+      },
+    ]);
+    apiMocks.getDeploymentJobs.mockResolvedValue([
+      {
+        id: "job-1",
+        agent_id: "agent-1",
+        agent_name: "simulated-agent",
+        node_id: "node-1",
+        node_name: "simulated-node",
+        deployment_id: "deployment-1",
+        type: "runtime.compose.refresh_deployment",
+        status: "succeeded",
+        created_at: "2026-05-23T10:00:00Z",
+        completed_at: "2026-05-23T10:05:00Z",
+      },
+    ]);
+
     const page = await DeploymentDetailPage({
       params: Promise.resolve({ id: "deployment-1" }),
     });
@@ -89,14 +105,51 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getAllByText("running").length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: "Runtime Metadata" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Linked Jobs" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "runtime.compose.deploy_smoke_app" }),
-    ).toHaveAttribute("href", "/jobs/job-1");
+    expect(screen.getAllByRole("link", { name: "runtime.compose.refresh_deployment" })[0]).toHaveAttribute(
+      "href",
+      "/jobs/job-1",
+    );
     expect(screen.getByRole("heading", { name: "Events" })).toBeInTheDocument();
     expect(screen.getByText("Event type: runtime_reported")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Actions" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop smoke app" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove smoke app" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh status" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restart" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
     expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
+  });
+
+  it("shows the removed deployment warning without start actions", async () => {
+    apiMocks.getDeployment.mockResolvedValue({
+      id: "deployment-2",
+      node_id: "node-1",
+      agent_id: "agent-1",
+      name: "whoami-demo",
+      runtime: "docker_compose",
+      status: "removed",
+      runtime_deployment_id: "whoami-demo",
+      working_directory: "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+      metadata: {
+        template_id: "whoami",
+      },
+      created_at: "2026-05-23T10:00:00Z",
+      updated_at: "2026-05-23T10:10:00Z",
+      last_seen_at: "2026-05-23T10:10:00Z",
+      removed_at: "2026-05-23T10:10:00Z",
+    });
+    apiMocks.getDeploymentEvents.mockResolvedValue([]);
+    apiMocks.getDeploymentJobs.mockResolvedValue([]);
+
+    const page = await DeploymentDetailPage({
+      params: Promise.resolve({ id: "deployment-2" }),
+    });
+
+    render(page);
+
+    expect(
+      screen.getByText("Removed deployments cannot be started unless redeploy is implemented later."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    expect(screen.getByText("Template ID: whoami")).toBeInTheDocument();
   });
 });

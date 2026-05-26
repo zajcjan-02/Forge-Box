@@ -416,6 +416,11 @@ def test_runtime_deploy_job_records_adapter_logs_and_safe_result() -> None:
     [
         "runtime.compose.deploy_smoke_app",
         "runtime.compose.list_deployments",
+        "runtime.compose.refresh_deployment",
+        "runtime.compose.start_deployment",
+        "runtime.compose.stop_deployment",
+        "runtime.compose.restart_deployment",
+        "runtime.compose.remove_deployment",
         "runtime.compose.stop_smoke_app",
         "runtime.compose.remove_smoke_app",
     ],
@@ -428,7 +433,21 @@ def test_runtime_jobs_fail_safely_with_adapter_messages(job_type: str) -> None:
             self.logs: list[str] = []
 
         def poll_job(self, identity: AgentIdentity) -> AgentJob:
-            return AgentJob(id="job-1", type=job_type, payload={})
+            payload = {}
+            if job_type in {
+                "runtime.compose.refresh_deployment",
+                "runtime.compose.start_deployment",
+                "runtime.compose.stop_deployment",
+                "runtime.compose.restart_deployment",
+                "runtime.compose.remove_deployment",
+            }:
+                payload = {
+                    "deployment_id": "deployment-1",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "template_id": "whoami",
+                }
+            return AgentJob(id="job-1", type=job_type, payload=payload)
 
         def start_job(self, identity: AgentIdentity, job_id: str):
             return {"status": "running"}
@@ -472,6 +491,41 @@ def test_runtime_jobs_fail_safely_with_adapter_messages(job_type: str) -> None:
                 log_messages=["Docker Compose runtime is disabled."],
             )
 
+        def refresh_deployment(self, deployment_name: str, template_id: str | None = None):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def start_deployment(self, deployment_name: str, template_id: str | None = None):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def stop_deployment(self, deployment_name: str, template_id: str | None = None):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def restart_deployment(self, deployment_name: str, template_id: str | None = None):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
+        def remove_deployment(self, deployment_name: str, template_id: str | None = None):
+            return RuntimeActionResult(
+                success=False,
+                message="Docker Compose runtime is disabled.",
+                log_messages=["Docker Compose runtime is disabled."],
+            )
+
         def stop_smoke_app(self):
             return RuntimeActionResult(
                 success=False,
@@ -500,6 +554,224 @@ def test_runtime_jobs_fail_safely_with_adapter_messages(job_type: str) -> None:
     assert client.complete_calls == 0
     assert client.failures == ["Docker Compose runtime is disabled."]
     assert "Docker Compose runtime is disabled." in client.logs
+
+
+def test_lifecycle_job_rejects_unsafe_payload_keys_before_start() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.start_calls = 0
+            self.rejections: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.start_deployment",
+                payload={
+                    "deployment_id": "deployment-1",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "image": "nginx:latest",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.start_calls += 1
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for rejected lifecycle jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for rejected lifecycle jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            self.rejections.append(reason)
+            return {"status": "rejected"}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(client=client, disk_path="/", metrics_getter=lambda disk_path: _metrics())
+
+    runner.poll_and_process(_identity())
+
+    assert client.start_calls == 0
+    assert client.rejections == ["runtime.compose.start_deployment payload field 'image' is not allowed."]
+
+
+def test_lifecycle_job_rejects_unsafe_deployment_name_before_start() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.start_calls = 0
+            self.rejections: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.start_deployment",
+                payload={
+                    "deployment_id": "deployment-1",
+                    "deployment_name": "../bad",
+                    "runtime_deployment_id": "../bad",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            self.start_calls += 1
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for rejected lifecycle jobs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for rejected lifecycle jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            self.rejections.append(reason)
+            return {"status": "rejected"}
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(client=client, disk_path="/", metrics_getter=lambda disk_path: _metrics())
+
+    runner.poll_and_process(_identity())
+
+    assert client.start_calls == 0
+    assert "deployment_name must match" in client.rejections[0]
+
+
+def test_lifecycle_refresh_job_completes_with_safe_result() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.refresh_deployment",
+                payload={
+                    "deployment_id": "deployment-1",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "template_id": "whoami",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called for successful lifecycle refresh jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called for valid lifecycle refresh jobs")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            raise AssertionError("deploy_smoke_app should not be called")
+
+        def deploy_template(self, template_id: str, deployment_name: str):
+            raise AssertionError("deploy_template should not be called")
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def refresh_deployment(self, deployment_name: str, template_id: str | None = None):
+            assert deployment_name == "whoami-demo"
+            assert template_id == "whoami"
+            return RuntimeActionResult(
+                success=True,
+                message="Deployment status refreshed.",
+                deployment_name="whoami-demo",
+                project_name="whoami-demo",
+                status="running",
+                services=[{"name": "whoami", "state": "running"}],
+                details={
+                    "runtime_deployment_id": "whoami-demo",
+                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                    "compose_file": "/var/lib/forgebox-agent/runtime/compose/whoami-demo/docker-compose.yml",
+                },
+                log_messages=["Ran command: docker compose -p whoami-demo -f /var/lib/forgebox-agent/runtime/compose/whoami-demo/docker-compose.yml ps"],
+            )
+
+        def start_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("start_deployment should not be called")
+
+        def stop_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("stop_deployment should not be called")
+
+        def restart_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("restart_deployment should not be called")
+
+        def remove_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("remove_deployment should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert "Refreshing deployment whoami-demo" in client.logs
+    assert client.completed == [
+        {
+            "success": True,
+            "message": "Deployment status refreshed.",
+            "deployment_name": "whoami-demo",
+            "project_name": "whoami-demo",
+            "status": "running",
+            "services": [{"name": "whoami", "state": "running"}],
+            "runtime": "docker_compose",
+            "details": {
+                "runtime_deployment_id": "whoami-demo",
+                "working_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                "compose_file": "/var/lib/forgebox-agent/runtime/compose/whoami-demo/docker-compose.yml",
+            },
+        }
+    ]
 
 
 def test_template_deploy_job_rejects_unknown_template_before_start() -> None:

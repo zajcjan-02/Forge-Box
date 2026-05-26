@@ -240,8 +240,129 @@ def test_stop_and_remove_use_expected_command_args_and_runtime_dir() -> None:
     assert compose_project_dir_exists is False
 
 
-@pytest.mark.parametrize("method_name", ["deploy_smoke_app", "list_deployments", "stop_smoke_app", "remove_smoke_app"])
-def test_runtime_disabled_fails_safely_without_running_commands(method_name: str) -> None:
+def test_lifecycle_methods_use_expected_command_args_and_preserve_runtime_dir() -> None:
+    calls: list[list[str]] = []
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    test_dir = _make_test_dir("lifecycle-methods")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+        compose_project_dir = test_dir / "compose" / "whoami-demo"
+        compose_project_dir.mkdir(parents=True, exist_ok=True)
+        compose_file = compose_project_dir / "docker-compose.yml"
+        compose_file.write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n", encoding="utf-8")
+
+        start_result = adapter.start_deployment("whoami-demo", "whoami")
+        stop_result = adapter.stop_deployment("whoami-demo", "whoami")
+        restart_result = adapter.restart_deployment("whoami-demo", "whoami")
+        remove_result = adapter.remove_deployment("whoami-demo", "whoami")
+        compose_project_dir_exists = compose_project_dir.exists()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert start_result.success is True
+    assert stop_result.success is True
+    assert restart_result.success is True
+    assert remove_result.success is True
+    assert remove_result.status == "removed"
+    assert calls == [
+        ["docker", "compose", "-p", "whoami-demo", "-f", str(compose_file), "start"],
+        ["docker", "compose", "-p", "whoami-demo", "-f", str(compose_file), "stop"],
+        ["docker", "compose", "-p", "whoami-demo", "-f", str(compose_file), "restart"],
+        ["docker", "compose", "-p", "whoami-demo", "-f", str(compose_file), "down"],
+    ]
+    assert compose_project_dir_exists is True
+
+
+@pytest.mark.parametrize(
+    ("stdout", "expected_status", "expected_services"),
+    [
+        (
+            "NAME IMAGE COMMAND SERVICE CREATED STATUS PORTS\nwhoami-demo-whoami-1 traefik/whoami:v1.10 \"/entrypoint\" whoami 1 minute ago Up 10 seconds 0.0.0.0:18081->80/tcp",
+            "running",
+            [{"name": "whoami", "state": "running"}],
+        ),
+        (
+            "NAME IMAGE COMMAND SERVICE CREATED STATUS PORTS\nwhoami-demo-whoami-1 traefik/whoami:v1.10 \"/entrypoint\" whoami 1 minute ago Exited (0) 2 seconds ago",
+            "stopped",
+            [{"name": "whoami", "state": "stopped"}],
+        ),
+    ],
+)
+def test_refresh_deployment_parses_runtime_state_conservatively(
+    stdout: str,
+    expected_status: str,
+    expected_services: list[dict[str, str]],
+) -> None:
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        return CommandResult(args=args, return_code=0, stdout=stdout, stderr="")
+
+    test_dir = _make_test_dir("refresh-deployment")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+        compose_project_dir = test_dir / "compose" / "whoami-demo"
+        compose_project_dir.mkdir(parents=True, exist_ok=True)
+        compose_file = compose_project_dir / "docker-compose.yml"
+        compose_file.write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n", encoding="utf-8")
+
+        result = adapter.refresh_deployment("whoami-demo", "whoami")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert result.status == expected_status
+    assert result.services == expected_services
+    assert result.project_name == "whoami-demo"
+    assert result.details["compose_file"] == str(compose_file)
+
+
+def test_refresh_deployment_reports_missing_runtime_directory_safely() -> None:
+    test_dir = _make_test_dir("refresh-deployment-missing")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(args=args, return_code=0, stdout="", stderr=""),
+        )
+
+        result = adapter.refresh_deployment("whoami-demo", "whoami")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert result.status == "missing"
+    assert result.services == []
+
+
+@pytest.mark.parametrize(
+    ("method_name", "args"),
+    [
+        ("deploy_smoke_app", []),
+        ("list_deployments", []),
+        ("refresh_deployment", ["whoami-demo"]),
+        ("start_deployment", ["whoami-demo"]),
+        ("stop_deployment", ["whoami-demo"]),
+        ("restart_deployment", ["whoami-demo"]),
+        ("remove_deployment", ["whoami-demo"]),
+        ("stop_smoke_app", []),
+        ("remove_smoke_app", []),
+    ],
+)
+def test_runtime_disabled_fails_safely_without_running_commands(method_name: str, args: list[str]) -> None:
     calls: list[list[str]] = []
 
     def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
@@ -257,7 +378,7 @@ def test_runtime_disabled_fails_safely_without_running_commands(method_name: str
             command_runner=command_runner,
         )
 
-        result = getattr(adapter, method_name)()
+        result = getattr(adapter, method_name)(*args)
     finally:
         shutil.rmtree(test_dir, ignore_errors=True)
 
@@ -347,6 +468,34 @@ def test_deploy_template_rejects_unknown_template_and_invalid_name() -> None:
     assert unknown_result.message == "Unknown app template."
     assert invalid_name_result.success is False
     assert "deployment_name must match" in invalid_name_result.message
+
+
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "refresh_deployment",
+        "start_deployment",
+        "stop_deployment",
+        "restart_deployment",
+        "remove_deployment",
+    ],
+)
+def test_lifecycle_methods_reject_unsafe_deployment_names(method_name: str) -> None:
+    test_dir = _make_test_dir("lifecycle-invalid-name")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(args=args, return_code=0, stdout="", stderr=""),
+        )
+
+        result = getattr(adapter, method_name)("../bad")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is False
+    assert "deployment_name must match" in result.message
 
 
 def test_run_command_uses_list_args_shell_false_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:

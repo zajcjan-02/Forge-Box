@@ -19,8 +19,10 @@ from app.services.deployment_constants import (
     DEPLOYMENT_STATUS_DEPLOYING,
     DEPLOYMENT_STATUS_FAILED,
     DEPLOYMENT_STATUS_PENDING,
+    DEPLOYMENT_STATUS_REFRESHING,
     DEPLOYMENT_STATUS_REMOVED,
     DEPLOYMENT_STATUS_REMOVING,
+    DEPLOYMENT_STATUS_RESTARTING,
     DEPLOYMENT_STATUS_RUNNING,
     DEPLOYMENT_STATUS_STOPPED,
     DEPLOYMENT_STATUS_UNKNOWN,
@@ -46,8 +48,14 @@ from app.services.job_constants import (
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
+    JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT,
     JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
+    JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT,
+    JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT,
     JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
+    RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
 )
 from app.services.job_rules import sanitize_job_text
 from app.services.jobs import create_job
@@ -60,6 +68,24 @@ ACTIVE_SMOKE_DEPLOYMENT_STATUSES = {
     DEPLOYMENT_STATUS_UNKNOWN,
 }
 REMOVABLE_SMOKE_DEPLOYMENT_STATUSES = ACTIVE_SMOKE_DEPLOYMENT_STATUSES | {DEPLOYMENT_STATUS_STOPPED}
+STARTABLE_DEPLOYMENT_STATUSES = {
+    DEPLOYMENT_STATUS_STOPPED,
+    DEPLOYMENT_STATUS_FAILED,
+    DEPLOYMENT_STATUS_UNKNOWN,
+}
+STOPPABLE_DEPLOYMENT_STATUSES = {
+    DEPLOYMENT_STATUS_RUNNING,
+    DEPLOYMENT_STATUS_UNKNOWN,
+}
+RESTARTABLE_DEPLOYMENT_STATUSES = STOPPABLE_DEPLOYMENT_STATUSES
+
+LIFECYCLE_ACTION_TO_JOB_TYPE = {
+    "refresh": JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT,
+    "start": JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT,
+    "stop": JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT,
+    "restart": JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT,
+    "remove": JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT,
+}
 
 
 def _utc_now() -> datetime:
@@ -366,6 +392,169 @@ def queue_smoke_app_remove_job(db: Session, agent_id: UUID) -> tuple[Deployment,
     return _get_deployment_or_raise(db, deployment.id), job
 
 
+def create_deployment_lifecycle_job(
+    db: Session,
+    deployment_id: UUID,
+    action: str,
+) -> tuple[Deployment, Job]:
+    deployment = _get_deployment_or_raise(db, deployment_id)
+    _get_agent_with_node(db, deployment.agent_id)
+    _validate_lifecycle_action_request(deployment, action)
+
+    job = create_job(
+        db,
+        agent_id=deployment.agent_id,
+        job_type=_resolve_lifecycle_job_type(action),
+        payload=_build_lifecycle_job_payload(deployment),
+        deployment_id=deployment.id,
+    )
+    deployment = _mark_lifecycle_action_requested(db, deployment.id, action)
+    add_deployment_event(
+        db,
+        deployment.id,
+        "info",
+        DEPLOYMENT_EVENT_TYPE_JOB_CREATED,
+        f"Queued deployment lifecycle job {job.type}",
+        metadata={
+            "job_id": str(job.id),
+            "job_type": job.type,
+            "job_status": job.status,
+            "requested_action": action,
+        },
+    )
+    db.commit()
+    return _get_deployment_or_raise(db, deployment.id), job
+
+
+def refresh_deployment_status_from_job_result(
+    db: Session,
+    job: Job,
+    result: dict,
+) -> Deployment | None:
+    return apply_deployment_lifecycle_job_success(db, job, result)
+
+
+def mark_deployment_start_requested(db: Session, deployment_id: UUID) -> Deployment:
+    return _mark_lifecycle_action_requested(db, deployment_id, "start")
+
+
+def mark_deployment_stop_requested(db: Session, deployment_id: UUID) -> Deployment:
+    return _mark_lifecycle_action_requested(db, deployment_id, "stop")
+
+
+def mark_deployment_restart_requested(db: Session, deployment_id: UUID) -> Deployment:
+    return _mark_lifecycle_action_requested(db, deployment_id, "restart")
+
+
+def mark_deployment_remove_requested(db: Session, deployment_id: UUID) -> Deployment:
+    return _mark_lifecycle_action_requested(db, deployment_id, "remove")
+
+
+def apply_deployment_lifecycle_job_success(
+    db: Session,
+    job: Job,
+    result: dict,
+) -> Deployment | None:
+    if job.deployment_id is None:
+        return None
+
+    deployment = _get_deployment_or_raise(db, job.deployment_id)
+    now = _utc_now()
+    deployment.last_seen_at = now
+    deployment.updated_at = now
+    _apply_runtime_result_to_deployment(deployment, result)
+    deployment.metadata_json = {
+        **(deployment.metadata_json or {}),
+        **sanitize_deployment_metadata(
+            {
+                "last_runtime_result": {
+                    "message": result.get("message"),
+                    "runtime": result.get("runtime"),
+                    "status": _extract_runtime_status(result),
+                    "details": result.get("details", {}),
+                }
+            }
+        ),
+    }
+    add_deployment_event(
+        db,
+        deployment.id,
+        "info",
+        DEPLOYMENT_EVENT_TYPE_RUNTIME_REPORTED,
+        f"Runtime job {job.type} succeeded",
+        metadata={
+            "job_id": str(job.id),
+            "job_type": job.type,
+            "job_status": job.status,
+            "result": sanitize_deployment_metadata(result),
+        },
+        created_at=now,
+    )
+
+    target_status = _resolve_lifecycle_job_success_status(job.type, result)
+    if target_status is not None and target_status != deployment.status:
+        deployment.status = target_status
+        deployment.updated_at = now
+        if target_status == DEPLOYMENT_STATUS_REMOVED:
+            deployment.removed_at = now
+        add_deployment_event(
+            db,
+            deployment.id,
+            "info",
+            DEPLOYMENT_EVENT_TYPE_STATUS_CHANGED,
+            f"Deployment status changed to {target_status}",
+            metadata={"status": target_status, "job_type": job.type},
+            created_at=now,
+        )
+
+    db.commit()
+    return _get_deployment_or_raise(db, deployment.id)
+
+
+def apply_deployment_lifecycle_job_failure(
+    db: Session,
+    job: Job,
+    error_message: str,
+) -> Deployment | None:
+    if job.deployment_id is None:
+        return None
+
+    deployment = _get_deployment_or_raise(db, job.deployment_id)
+    now = _utc_now()
+    deployment.last_seen_at = now
+    deployment.updated_at = now
+    deployment.status = DEPLOYMENT_STATUS_FAILED
+    deployment.metadata_json = {
+        **(deployment.metadata_json or {}),
+        **sanitize_deployment_metadata({"last_runtime_error": error_message}),
+    }
+    add_deployment_event(
+        db,
+        deployment.id,
+        "error",
+        DEPLOYMENT_EVENT_TYPE_RUNTIME_REPORTED,
+        f"Runtime job {job.type} failed",
+        metadata={
+            "job_id": str(job.id),
+            "job_type": job.type,
+            "job_status": job.status,
+            "error_message": error_message,
+        },
+        created_at=now,
+    )
+    add_deployment_event(
+        db,
+        deployment.id,
+        "error",
+        DEPLOYMENT_EVENT_TYPE_STATUS_CHANGED,
+        f"Deployment status changed to {DEPLOYMENT_STATUS_FAILED}",
+        metadata={"status": DEPLOYMENT_STATUS_FAILED, "job_type": job.type},
+        created_at=now,
+    )
+    db.commit()
+    return _get_deployment_or_raise(db, deployment.id)
+
+
 def sync_runtime_job_terminal_state(
     db: Session,
     job: Job,
@@ -375,6 +564,13 @@ def sync_runtime_job_terminal_state(
     error_message: str | None = None,
 ) -> Deployment | None:
     if job.deployment_id is None:
+        return None
+
+    if job.type in RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES:
+        if succeeded:
+            return apply_deployment_lifecycle_job_success(db, job, result or {})
+        if error_message is not None:
+            return apply_deployment_lifecycle_job_failure(db, job, error_message)
         return None
 
     deployment = _get_deployment_or_raise(db, job.deployment_id)
@@ -440,13 +636,18 @@ def sync_runtime_job_terminal_state(
 def _apply_runtime_result_to_deployment(deployment: Deployment, result: dict) -> None:
     details = result.get("details", {})
     if not isinstance(details, dict):
-        return
+        details = {}
 
-    working_directory = details.get("working_directory")
+    working_directory = details.get("working_directory") or result.get("working_directory")
     if isinstance(working_directory, str):
         deployment.working_directory = working_directory
 
-    runtime_deployment_id = details.get("runtime_deployment_id")
+    runtime_deployment_id = (
+        details.get("runtime_deployment_id")
+        or result.get("runtime_deployment_id")
+        or result.get("project_name")
+        or result.get("deployment_name")
+    )
     if isinstance(runtime_deployment_id, str):
         deployment.runtime_deployment_id = runtime_deployment_id
 
@@ -459,3 +660,134 @@ def _resolve_runtime_job_status(job_type: str, succeeded: bool) -> str | None:
     if job_type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
         return DEPLOYMENT_STATUS_REMOVED if succeeded else DEPLOYMENT_STATUS_FAILED
     return None
+
+
+def _resolve_lifecycle_job_type(action: str) -> str:
+    job_type = LIFECYCLE_ACTION_TO_JOB_TYPE.get(action)
+    if job_type is None:
+        raise DeploymentValidationError("Unsupported deployment lifecycle action.")
+    return job_type
+
+
+def _validate_lifecycle_action_request(deployment: Deployment, action: str) -> None:
+    if action == "refresh":
+        if deployment.status == DEPLOYMENT_STATUS_REMOVED:
+            raise DeploymentConflictError("Removed deployments cannot be refreshed.")
+        return
+    if action == "start":
+        if deployment.status == DEPLOYMENT_STATUS_REMOVED:
+            raise DeploymentConflictError("Removed deployments cannot be started.")
+        if deployment.status == DEPLOYMENT_STATUS_RUNNING:
+            raise DeploymentConflictError("Already running.")
+        if deployment.status not in STARTABLE_DEPLOYMENT_STATUSES:
+            raise DeploymentConflictError("Deployment status does not allow start.")
+        return
+    if action == "stop":
+        if deployment.status == DEPLOYMENT_STATUS_STOPPED:
+            raise DeploymentConflictError("Already stopped.")
+        if deployment.status not in STOPPABLE_DEPLOYMENT_STATUSES:
+            raise DeploymentConflictError("Deployment status does not allow stop.")
+        return
+    if action == "restart":
+        if deployment.status == DEPLOYMENT_STATUS_REMOVED:
+            raise DeploymentConflictError("Removed deployments cannot be restarted.")
+        if deployment.status not in RESTARTABLE_DEPLOYMENT_STATUSES:
+            raise DeploymentConflictError("Deployment status does not allow restart.")
+        return
+    if action == "remove":
+        if deployment.status == DEPLOYMENT_STATUS_REMOVED:
+            raise DeploymentConflictError("Already removed.")
+        return
+    raise DeploymentValidationError("Unsupported deployment lifecycle action.")
+
+
+def _build_lifecycle_job_payload(deployment: Deployment) -> dict[str, str]:
+    payload = {
+        "deployment_id": str(deployment.id),
+        "deployment_name": deployment.name,
+        "runtime_deployment_id": deployment.runtime_deployment_id or deployment.name,
+    }
+    template_id = _get_deployment_template_id(deployment)
+    if template_id is not None:
+        payload["template_id"] = template_id
+    return payload
+
+
+def _get_deployment_template_id(deployment: Deployment) -> str | None:
+    if not isinstance(deployment.metadata_json, dict):
+        return None
+    template_id = deployment.metadata_json.get("template_id")
+    if isinstance(template_id, str) and template_id.strip():
+        return template_id
+    return None
+
+
+def _mark_lifecycle_action_requested(
+    db: Session,
+    deployment_id: UUID,
+    action: str,
+) -> Deployment:
+    deployment = _get_deployment_or_raise(db, deployment_id)
+    now = _utc_now()
+    deployment.updated_at = now
+    deployment.metadata_json = {
+        **(deployment.metadata_json or {}),
+        **sanitize_deployment_metadata({"requested_action": action}),
+    }
+
+    target_status = None
+    if action == "refresh":
+        target_status = DEPLOYMENT_STATUS_REFRESHING
+    elif action == "restart":
+        target_status = DEPLOYMENT_STATUS_RESTARTING
+    elif action == "remove":
+        target_status = DEPLOYMENT_STATUS_REMOVING
+
+    if target_status is not None and deployment.status != target_status:
+        deployment.status = target_status
+        add_deployment_event(
+            db,
+            deployment.id,
+            "info",
+            DEPLOYMENT_EVENT_TYPE_STATUS_CHANGED,
+            f"Deployment status changed to {target_status}",
+            metadata={"status": target_status, "requested_action": action},
+            created_at=now,
+        )
+    db.commit()
+    return _get_deployment_or_raise(db, deployment.id)
+
+
+def _resolve_lifecycle_job_success_status(job_type: str, result: dict) -> str | None:
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT:
+        runtime_status = _extract_runtime_status(result)
+        if runtime_status == DEPLOYMENT_STATUS_RUNNING:
+            return DEPLOYMENT_STATUS_RUNNING
+        if runtime_status == DEPLOYMENT_STATUS_STOPPED:
+            return DEPLOYMENT_STATUS_STOPPED
+        if runtime_status == DEPLOYMENT_STATUS_REMOVED:
+            return DEPLOYMENT_STATUS_REMOVED
+        if runtime_status in {"missing", DEPLOYMENT_STATUS_UNKNOWN}:
+            return DEPLOYMENT_STATUS_UNKNOWN
+        return DEPLOYMENT_STATUS_UNKNOWN
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT:
+        return DEPLOYMENT_STATUS_RUNNING
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT:
+        return DEPLOYMENT_STATUS_STOPPED
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT:
+        return DEPLOYMENT_STATUS_RUNNING
+    if job_type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT:
+        return DEPLOYMENT_STATUS_REMOVED
+    return None
+
+
+def _extract_runtime_status(result: dict) -> str:
+    status = result.get("status")
+    if isinstance(status, str) and status:
+        return status
+    details = result.get("details", {})
+    if isinstance(details, dict):
+        detail_status = details.get("status")
+        if isinstance(detail_status, str) and detail_status:
+            return detail_status
+    return DEPLOYMENT_STATUS_UNKNOWN
