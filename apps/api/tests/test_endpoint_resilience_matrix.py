@@ -1,0 +1,3462 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+import re
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from httpx import Response
+from sqlalchemy.orm import Session
+
+from app.main import app
+from app.models.agent import Agent
+from app.models.node import Node
+from app.models.node_metric_snapshot import NodeMetricSnapshot
+from app.services.app_templates import create_template_deployment_job
+from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
+from app.services.local_node import ensure_local_node
+from app.services.metrics_collector import LocalMetricData
+from app.services.node_host_info import HostInfoData, upsert_node_host_info
+from app.services.token_utils import hash_token
+
+UNSET = object()
+FRAMEWORK_PATHS = {"/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"}
+SENSITIVE_KEY_PATTERN = re.compile(
+    r"(agent_token|join_token|token_hash|raw_token|password|secret|credential|api[_-]?key|private[_-]?key)",
+    re.IGNORECASE,
+)
+TOKEN_VALUE_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class PreparedRequest:
+    path: str
+    params: Mapping[str, Any] | None = None
+    json: Any = UNSET
+    headers: Mapping[str, str] | None = None
+    meta: Mapping[str, Any] = field(default_factory=dict)
+
+
+RequestBuilder = Callable[["MatrixContext"], PreparedRequest]
+ResponseAsserter = Callable[["MatrixContext", Response, PreparedRequest], None]
+
+
+@dataclass(frozen=True)
+class EndpointCase:
+    name: str
+    kind: Literal["success", "bad_request"]
+    expected_status: int
+    build_request: RequestBuilder
+    assert_response: ResponseAsserter | None = None
+    allow_raw_join_token: bool = False
+    allow_raw_agent_token: bool = False
+
+
+@dataclass(frozen=True)
+class EndpointSpec:
+    method: str
+    path_template: str
+    cases: Sequence[EndpointCase]
+
+
+@dataclass(frozen=True)
+class AgentFixture:
+    id: UUID
+    node_id: UUID
+    token: str
+    name: str
+
+
+def _request(
+    path: str,
+    *,
+    params: Mapping[str, Any] | None = None,
+    json: Any = UNSET,
+    headers: Mapping[str, str] | None = None,
+    meta: Mapping[str, Any] | None = None,
+) -> PreparedRequest:
+    return PreparedRequest(path=path, params=params, json=json, headers=headers, meta=meta or {})
+
+
+def _headers_case(path: str, accept: str | None = None) -> PreparedRequest:
+    headers = {"accept": accept} if accept is not None else None
+    return _request(path, headers=headers)
+
+
+def _invalid_uuid_path(path_template: str) -> str:
+    return re.sub(r"\{[^/]+\}", "not-a-uuid", path_template)
+
+
+def _assert_dict_keys(*keys: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in keys:
+            assert key in body
+
+    return _assert
+
+
+def _assert_list_response(min_length: int | None = None, exact_length: int | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+
+    return _assert
+
+
+def _assert_json_none(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.json() is None
+
+
+def _assert_bad_request(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert "detail" in body
+
+
+def _assert_health_live(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.json() == {"status": "ok"}
+
+
+def _assert_health_ready(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.json() == {"status": "ok", "database": "connected"}
+
+
+def _assert_system_info(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert set(body) == {"name", "stage", "version"}
+
+
+def _assert_join_token_created(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert body["token"].startswith("fb_join_")
+    assert "token_hash" not in body
+
+
+def _assert_agent_registration(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert body["agent_token"].startswith("fb_agent_")
+    assert UUID(body["agent_id"])
+    assert UUID(body["node_id"])
+
+
+def _assert_job_poll_has_job(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert isinstance(body["job"], dict)
+    assert UUID(body["job"]["id"])
+    assert "type" in body["job"]
+    assert isinstance(body["job"]["payload"], dict)
+
+
+def _assert_job_poll_null(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.json() == {"job": None}
+
+
+def _assert_job_read(
+    expected_type: str | None = None,
+    *,
+    expected_status: str | None = None,
+    id_meta_key: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert "id" in body
+        assert "type" in body
+        assert "status" in body
+        if expected_type is not None:
+            assert body["type"] == expected_type
+        if expected_status is not None:
+            assert body["status"] == expected_status
+        if id_meta_key is not None:
+            assert body["id"] == prepared.meta[id_meta_key]
+
+    return _assert
+
+
+def _assert_job_log_response(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert set(body) >= {"id", "job_id", "level", "message", "created_at"}
+
+
+def _assert_job_logs_list(min_length: int | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+
+    return _assert
+
+
+def _assert_node_metric_response(expected_node_meta_key: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {
+            "id",
+            "node_id",
+            "cpu_percent",
+            "memory_percent",
+            "disk_percent",
+            "collected_at",
+        }
+        if expected_node_meta_key is not None:
+            assert body["node_id"] == prepared.meta[expected_node_meta_key]
+
+    return _assert
+
+
+def _assert_node_host_info_response(expected_node_meta_key: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert "node_id" in body
+        assert "metadata" in body
+        if expected_node_meta_key is not None:
+            assert body["node_id"] == prepared.meta[expected_node_meta_key]
+
+    return _assert
+
+
+def _assert_node_detail(expected_name: str | None = None, *, node_id_meta_key: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {"id", "name", "status", "source", "host_info_collected", "metrics_collected"}
+        if expected_name is not None:
+            assert body["name"] == expected_name
+        if node_id_meta_key is not None:
+            assert body["id"] == prepared.meta[node_id_meta_key]
+
+    return _assert
+
+
+def _assert_agent_read(agent_id_meta_key: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {"id", "node_id", "name", "version", "status", "registered_at"}
+        if agent_id_meta_key is not None:
+            assert body["id"] == prepared.meta[agent_id_meta_key]
+
+    return _assert
+
+
+def _assert_host_info_envelope(expect_none: bool) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert "host_info" in body
+        if expect_none:
+            assert body["host_info"] is None
+        else:
+            assert isinstance(body["host_info"], dict)
+
+    return _assert
+
+
+def _assert_runtime_job_queued(expected_type: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert isinstance(body["job"], dict)
+        assert body["job"]["type"] == expected_type
+        assert body["job"]["status"] == "queued"
+
+    return _assert
+
+
+def _assert_runtime_deployment_job(expected_type: str, expected_status: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert isinstance(body["deployment"], dict)
+        assert isinstance(body["job"], dict)
+        assert body["job"]["type"] == expected_type
+        if expected_status is not None:
+            assert body["deployment"]["status"] == expected_status
+
+    return _assert
+
+
+def _assert_latest_runtime_capabilities(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert isinstance(body["capabilities"], dict)
+    assert set(body["capabilities"]) >= {
+        "docker_available",
+        "compose_available",
+        "runtime",
+        "can_manage_forgebox_deployments",
+    }
+
+
+class MatrixContext:
+    def __init__(self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.client = client
+        self.db_session = db_session
+        self.monkeypatch = monkeypatch
+
+    def request(self, method: str, prepared: PreparedRequest) -> Response:
+        kwargs: dict[str, Any] = {}
+        if prepared.params is not None:
+            kwargs["params"] = dict(prepared.params)
+        if prepared.headers is not None:
+            kwargs["headers"] = dict(prepared.headers)
+        if prepared.json is not UNSET:
+            kwargs["json"] = prepared.json
+        return self.client.request(method, prepared.path, **kwargs)
+
+    def unique(self, prefix: str) -> str:
+        return f"{prefix}-{uuid4().hex[:8]}"
+
+    def create_join_token_api(
+        self,
+        *,
+        description: str | None = None,
+        is_reusable: bool = False,
+        expires_in_minutes: int | None = 60,
+    ) -> dict[str, Any]:
+        payload = {
+            "description": description or self.unique("join-token"),
+            "expires_in_minutes": expires_in_minutes,
+            "is_reusable": is_reusable,
+        }
+        response = self.client.post("/api/v1/agent-join-tokens", json=payload)
+        assert response.status_code == 201
+        return response.json()
+
+    def register_agent_api(
+        self,
+        *,
+        join_token: str | None = None,
+        hostname: str | None = None,
+    ) -> dict[str, str]:
+        token = join_token or self.create_join_token_api()["token"]
+        host = hostname or self.unique("worker")
+        response = self.client.post(
+            "/api/v1/agents/register",
+            json={
+                "join_token": token,
+                "hostname": host,
+                "os_name": "Linux",
+                "os_version": "6.x",
+                "architecture": "x86_64",
+                "agent_version": "0.1.0",
+            },
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    def create_agent_direct(self, *, name: str | None = None, status: str = "online") -> AgentFixture:
+        now = datetime(2026, 5, 26, 12, 0, tzinfo=UTC)
+        hostname = name or self.unique("agent")
+        node = Node(
+            name=f"{hostname}-{uuid4().hex[:6]}",
+            hostname=hostname,
+            role="worker",
+            status=status,
+            runtime="unknown",
+            is_local=False,
+            os_name="Linux",
+            os_version="6.x",
+            architecture="x86_64",
+            last_seen_at=now,
+        )
+        self.db_session.add(node)
+        self.db_session.flush()
+
+        raw_token = f"fb_agent_{uuid4().hex}"
+        agent = Agent(
+            node_id=node.id,
+            name=hostname,
+            version="0.1.0",
+            status=status,
+            token_hash=hash_token(raw_token),
+            last_seen_at=now,
+            registered_at=now,
+        )
+        self.db_session.add(agent)
+        self.db_session.commit()
+        self.db_session.refresh(agent)
+        return AgentFixture(id=agent.id, node_id=agent.node_id, token=raw_token, name=hostname)
+
+    def create_job_api(
+        self,
+        *,
+        agent_id: UUID,
+        job_type: str = "agent.ping",
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        response = self.client.post(
+            "/api/v1/jobs",
+            json={
+                "agent_id": str(agent_id),
+                "type": job_type,
+                "payload": dict(payload or {}),
+            },
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    def poll_job(self, agent: AgentFixture) -> dict[str, Any]:
+        response = self.client.post(
+            "/api/v1/agents/jobs/poll",
+            json={"agent_id": str(agent.id), "agent_token": agent.token},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def start_job(self, agent: AgentFixture, job_id: str) -> dict[str, Any]:
+        response = self.client.post(
+            f"/api/v1/agents/jobs/{job_id}/start",
+            json={"agent_id": str(agent.id), "agent_token": agent.token},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def complete_job(
+        self,
+        agent: AgentFixture,
+        job_id: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        response = self.client.post(
+            f"/api/v1/agents/jobs/{job_id}/complete",
+            json={
+                "agent_id": str(agent.id),
+                "agent_token": agent.token,
+                "result": dict(result or {}),
+            },
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def prepare_dispatched_job(self, *, job_type: str = "agent.ping") -> tuple[AgentFixture, dict[str, Any]]:
+        agent = self.create_agent_direct()
+        job = self.create_job_api(agent_id=agent.id, job_type=job_type)
+        self.poll_job(agent)
+        return agent, job
+
+    def prepare_running_job(self, *, job_type: str = "agent.ping") -> tuple[AgentFixture, dict[str, Any]]:
+        agent, job = self.prepare_dispatched_job(job_type=job_type)
+        self.start_job(agent, job["id"])
+        return agent, job
+
+    def create_smoke_deployment(self, *, status: str = "pending") -> tuple[AgentFixture, Any]:
+        agent = self.create_agent_direct()
+        deployment = create_pending_smoke_deployment(self.db_session, agent.id)
+        if status != "pending":
+            deployment = mark_deployment_status(self.db_session, deployment.id, status)
+        return agent, deployment
+
+    def create_template_deployment(self, *, status: str = "pending", name: str | None = None) -> tuple[AgentFixture, Any]:
+        agent = self.create_agent_direct()
+        deployment, _ = create_template_deployment_job(
+            self.db_session,
+            template_id="whoami",
+            agent_id=agent.id,
+            deployment_name=name or self.unique("whoami"),
+        )
+        if status != "pending":
+            deployment = mark_deployment_status(self.db_session, deployment.id, status)
+        return agent, deployment
+
+    def add_metric_snapshot(self, node_id: UUID, *, index: int = 1) -> NodeMetricSnapshot:
+        snapshot = NodeMetricSnapshot(
+            node_id=node_id,
+            cpu_percent=10.0 * index,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000 + index,
+            memory_percent=50.0 + index,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000 + index,
+            disk_percent=40.0 + index,
+            uptime_seconds=100 * index,
+            collected_at=datetime(2026, 5, 26, 12, index, tzinfo=UTC),
+        )
+        self.db_session.add(snapshot)
+        self.db_session.commit()
+        self.db_session.refresh(snapshot)
+        return snapshot
+
+    def add_host_info(self, node_id: UUID, *, index: int = 1, metadata: Mapping[str, Any] | None = None) -> Any:
+        return upsert_node_host_info(
+            self.db_session,
+            node_id,
+            HostInfoData(
+                host_display_name=f"host-{index}",
+                environment_hostname=f"env-{index}",
+                container_hostname=f"container-{index}",
+                environment_type="container",
+                is_containerized=True,
+                runtime="docker_compose",
+                docker_available=True,
+                docker_version="28.0.0",
+                compose_available=True,
+                compose_version="2.29.1",
+                metadata_json=dict(metadata or {"platform": "Linux"}),
+                collected_at=datetime(2026, 5, 26, 13, index, tzinfo=UTC),
+            ),
+        )
+
+    def stub_local_metrics(self, *, index: int = 1) -> None:
+        self.monkeypatch.setattr(
+            "app.services.local_node.collect_local_metrics",
+            lambda: LocalMetricData(
+                cpu_percent=20.0 + index,
+                memory_total_bytes=16_000,
+                memory_used_bytes=8_000 + index,
+                memory_percent=50.0 + index,
+                disk_total_bytes=100_000,
+                disk_used_bytes=40_000 + index,
+                disk_percent=40.0 + index,
+                uptime_seconds=1_000 + index,
+                collected_at=datetime(2026, 5, 26, 14, index, tzinfo=UTC),
+            ),
+        )
+
+    def stub_local_host_info(self, *, index: int = 1, metadata: Mapping[str, Any] | None = None) -> None:
+        self.monkeypatch.setattr(
+            "app.services.node_host_info.collect_local_host_info",
+            lambda settings: HostInfoData(
+                host_display_name=f"local-host-{index}",
+                environment_hostname=f"local-env-{index}",
+                container_hostname=f"local-env-{index}",
+                environment_type="container",
+                is_containerized=True,
+                runtime="docker-compose",
+                docker_available=False,
+                compose_available=False,
+                metadata_json=dict(metadata or {"platform": "Linux"}),
+                collected_at=datetime(2026, 5, 26, 15, index, tzinfo=UTC),
+            ),
+        )
+
+
+def _iter_application_routes() -> set[tuple[str, str]]:
+    routes: set[tuple[str, str]] = set()
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        if route.path in FRAMEWORK_PATHS:
+            continue
+        for method in sorted(route.methods or set()):
+            if method in {"HEAD", "OPTIONS"}:
+                continue
+            routes.add((method, route.path))
+    return routes
+
+
+def _assert_no_sensitive_json(
+    value: Any,
+    *,
+    allow_raw_join_token: bool,
+    allow_raw_agent_token: bool,
+    path: tuple[str, ...] = (),
+) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_text = str(key)
+            is_allowed_key = (allow_raw_join_token and path == () and key_text == "token") or (
+                allow_raw_agent_token and path == () and key_text == "agent_token"
+            )
+            if SENSITIVE_KEY_PATTERN.search(key_text) and not is_allowed_key:
+                raise AssertionError(f"sensitive key leaked at {'.'.join(path + (key_text,))}")
+            _assert_no_sensitive_json(
+                item,
+                allow_raw_join_token=allow_raw_join_token,
+                allow_raw_agent_token=allow_raw_agent_token,
+                path=path + (key_text,),
+            )
+        return
+
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            _assert_no_sensitive_json(
+                item,
+                allow_raw_join_token=allow_raw_join_token,
+                allow_raw_agent_token=allow_raw_agent_token,
+                path=path + (str(index),),
+            )
+        return
+
+    if isinstance(value, str):
+        lowered = value.lower()
+        if "token_hash" in lowered:
+            raise AssertionError(f"token_hash leaked at {'.'.join(path)}")
+        if TOKEN_VALUE_PATTERN.search(value):
+            allowed_join_value = allow_raw_join_token and path == ("token",) and value.startswith("fb_join_")
+            allowed_agent_value = allow_raw_agent_token and path == ("agent_token",) and value.startswith("fb_agent_")
+            if not (allowed_join_value or allowed_agent_value):
+                raise AssertionError(f"raw token leaked at {'.'.join(path)}")
+
+
+def _assert_no_sensitive_response(response: Response, case: EndpointCase) -> None:
+    body = response.json()
+    _assert_no_sensitive_json(
+        body,
+        allow_raw_join_token=case.allow_raw_join_token,
+        allow_raw_agent_token=case.allow_raw_agent_token,
+    )
+
+
+def _base_registration_payload() -> dict[str, Any]:
+    return {
+        "hostname": "matrix-agent",
+        "os_name": "Linux",
+        "os_version": "6.x",
+        "architecture": "x86_64",
+        "agent_version": "0.1.0",
+    }
+
+
+def _health_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/health/live",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _headers_case("/health/live"), _assert_health_live),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/health/live", "application/json"),
+                    _assert_health_live,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/health/live", "*/*"),
+                    _assert_health_live,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/health/live", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/health/live", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/health/ready",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _headers_case("/health/ready"), _assert_health_ready),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/health/ready", "application/json"),
+                    _assert_health_ready,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/health/ready", "*/*"),
+                    _assert_health_ready,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/health/ready", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/health/ready", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/health/live",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _headers_case("/api/v1/health/live"), _assert_health_live),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/health/live", "application/json"),
+                    _assert_health_live,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/health/live", "*/*"),
+                    _assert_health_live,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/health/live", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/health/live", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/health/ready",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _headers_case("/api/v1/health/ready"), _assert_health_ready),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/health/ready", "application/json"),
+                    _assert_health_ready,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/health/ready", "*/*"),
+                    _assert_health_ready,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/health/ready", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/health/ready", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _system_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/system/info",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _headers_case("/api/v1/system/info"), _assert_system_info),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/system/info", "application/json"),
+                    _assert_system_info,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _headers_case("/api/v1/system/info", "*/*"),
+                    _assert_system_info,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/system/info", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/system/info", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        )
+    ]
+
+
+def _join_token_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agent-join-tokens",
+            cases=[
+                EndpointCase(
+                    "basic",
+                    "success",
+                    201,
+                    lambda ctx: _request(
+                        "/api/v1/agent-join-tokens",
+                        json={"description": ctx.unique("join"), "expires_in_minutes": 60, "is_reusable": False},
+                    ),
+                    _assert_join_token_created,
+                    allow_raw_join_token=True,
+                ),
+                EndpointCase(
+                    "reusable",
+                    "success",
+                    201,
+                    lambda ctx: _request(
+                        "/api/v1/agent-join-tokens",
+                        json={"description": ctx.unique("join"), "expires_in_minutes": 30, "is_reusable": True},
+                    ),
+                    _assert_join_token_created,
+                    allow_raw_join_token=True,
+                ),
+                EndpointCase(
+                    "no_expiry",
+                    "success",
+                    201,
+                    lambda ctx: _request(
+                        "/api/v1/agent-join-tokens",
+                        json={"description": ctx.unique("join"), "expires_in_minutes": None, "is_reusable": False},
+                    ),
+                    _assert_join_token_created,
+                    allow_raw_join_token=True,
+                ),
+                EndpointCase(
+                    "invalid_expiry_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/agent-join-tokens",
+                        json={"description": "bad", "expires_in_minutes": {"minutes": 5}, "is_reusable": False},
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_expiry_value",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/agent-join-tokens",
+                        json={"description": "bad", "expires_in_minutes": 0, "is_reusable": False},
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/agent-join-tokens",
+            cases=[
+                EndpointCase("empty", "success", 200, lambda ctx: _request("/api/v1/agent-join-tokens"), _assert_list_response(exact_length=0)),
+                EndpointCase(
+                    "single_item",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.create_join_token_api(), _request("/api/v1/agent-join-tokens"))[1],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "multiple_items",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.create_join_token_api(), ctx.create_join_token_api(is_reusable=True), _request("/api/v1/agent-join-tokens"))[2],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agent-join-tokens", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agent-join-tokens", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _agent_registration_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/register",
+            cases=[
+                EndpointCase(
+                    "single_use",
+                    "success",
+                    201,
+                    lambda ctx: _request(
+                        "/api/v1/agents/register",
+                        json={**_base_registration_payload(), "join_token": ctx.create_join_token_api()["token"], "hostname": ctx.unique("worker")},
+                    ),
+                    _assert_agent_registration,
+                    allow_raw_agent_token=True,
+                ),
+                EndpointCase(
+                    "reusable_first",
+                    "success",
+                    201,
+                    lambda ctx: _request(
+                        "/api/v1/agents/register",
+                        json={
+                            **_base_registration_payload(),
+                            "join_token": ctx.create_join_token_api(is_reusable=True)["token"],
+                            "hostname": ctx.unique("worker"),
+                        },
+                    ),
+                    _assert_agent_registration,
+                    allow_raw_agent_token=True,
+                ),
+                EndpointCase(
+                    "reusable_second",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        token := ctx.create_join_token_api(is_reusable=True)["token"],
+                        ctx.register_agent_api(join_token=token),
+                        _request(
+                            "/api/v1/agents/register",
+                            json={**_base_registration_payload(), "join_token": token, "hostname": ctx.unique("worker")},
+                        ),
+                    )[2],
+                    _assert_agent_registration,
+                    allow_raw_agent_token=True,
+                ),
+                EndpointCase(
+                    "missing_join_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agents/register", json=_base_registration_payload()),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "hostname_wrong_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/agents/register",
+                        json={
+                            **_base_registration_payload(),
+                            "join_token": ctx.create_join_token_api()["token"],
+                            "hostname": {"bad": True},
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        )
+    ]
+
+
+def _agent_mutation_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/heartbeat",
+            cases=[
+                EndpointCase(
+                    "online",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        reg := ctx.register_agent_api(),
+                        _request(
+                            "/api/v1/agents/heartbeat",
+                            json={"agent_id": reg["agent_id"], "agent_token": reg["agent_token"], "status": "online"},
+                            meta={"agent_id": reg["agent_id"]},
+                        ),
+                    )[1],
+                    _assert_dict_keys("agent_id", "node_id", "status", "last_seen_at"),
+                ),
+                EndpointCase(
+                    "offline",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/heartbeat",
+                            json={"agent_id": str(agent.id), "agent_token": agent.token, "status": "offline"},
+                        ),
+                    )[1],
+                    _assert_dict_keys("agent_id", "node_id", "status", "last_seen_at"),
+                ),
+                EndpointCase(
+                    "unknown",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(status="unknown"),
+                        _request(
+                            "/api/v1/agents/heartbeat",
+                            json={"agent_id": str(agent.id), "agent_token": agent.token, "status": "unknown"},
+                        ),
+                    )[1],
+                    _assert_dict_keys("agent_id", "node_id", "status", "last_seen_at"),
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request("/api/v1/agents/heartbeat", json={"agent_id": str(agent.id), "status": "online"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/agents/heartbeat",
+                        json={"agent_id": "not-a-uuid", "agent_token": "fb_agent_invalid", "status": "online"},
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/metrics",
+            cases=[
+                EndpointCase(
+                    "basic",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        reg := ctx.register_agent_api(),
+                        _request(
+                            "/api/v1/agents/metrics",
+                            json={
+                                "agent_id": reg["agent_id"],
+                                "agent_token": reg["agent_token"],
+                                "cpu_percent": 12.5,
+                                "memory_total_bytes": 16_000,
+                                "memory_used_bytes": 8_000,
+                                "memory_percent": 50.0,
+                                "disk_total_bytes": 100_000,
+                                "disk_used_bytes": 40_000,
+                                "disk_percent": 40.0,
+                                "uptime_seconds": 123,
+                                "collected_at": "2026-05-26T12:00:00Z",
+                            },
+                            meta={"node_id": reg["node_id"]},
+                        ),
+                    )[1],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "without_uptime",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/metrics",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "cpu_percent": 10.0,
+                                "memory_total_bytes": 16_000,
+                                "memory_used_bytes": 7_000,
+                                "memory_percent": 43.7,
+                                "disk_total_bytes": 100_000,
+                                "disk_used_bytes": 35_000,
+                                "disk_percent": 35.0,
+                            },
+                            meta={"node_id": str(agent.node_id)},
+                        ),
+                    )[1],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "different_sample",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/metrics",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "cpu_percent": 30.0,
+                                "memory_total_bytes": 32_000,
+                                "memory_used_bytes": 21_000,
+                                "memory_percent": 65.6,
+                                "disk_total_bytes": 200_000,
+                                "disk_used_bytes": 100_000,
+                                "disk_percent": 50.0,
+                                "uptime_seconds": 999,
+                            },
+                            meta={"node_id": str(agent.node_id)},
+                        ),
+                    )[1],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "missing_cpu_percent",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/metrics",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "memory_total_bytes": 16_000,
+                                "memory_used_bytes": 8_000,
+                                "memory_percent": 50.0,
+                                "disk_total_bytes": 100_000,
+                                "disk_used_bytes": 40_000,
+                                "disk_percent": 40.0,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "wrong_memory_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/metrics",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "cpu_percent": 12.5,
+                                "memory_total_bytes": {"bad": True},
+                                "memory_used_bytes": 8_000,
+                                "memory_percent": 50.0,
+                                "disk_total_bytes": 100_000,
+                                "disk_used_bytes": 40_000,
+                                "disk_percent": 40.0,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/host-info",
+            cases=[
+                EndpointCase(
+                    "basic",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        reg := ctx.register_agent_api(),
+                        _request(
+                            "/api/v1/agents/host-info",
+                            json={
+                                "agent_id": reg["agent_id"],
+                                "agent_token": reg["agent_token"],
+                                "host_display_name": "matrix-host",
+                                "environment_hostname": "matrix-env",
+                                "container_hostname": "matrix-env",
+                                "environment_type": "container",
+                                "is_containerized": True,
+                                "runtime": "docker_compose",
+                                "docker_available": True,
+                                "docker_version": "28.0.0",
+                                "compose_available": True,
+                                "compose_version": "2.29.1",
+                                "metadata": {"platform": "Linux"},
+                            },
+                            meta={"node_id": reg["node_id"]},
+                        ),
+                    )[1],
+                    _assert_node_host_info_response("node_id"),
+                ),
+                EndpointCase(
+                    "minimal",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/host-info",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "environment_hostname": "matrix-env",
+                            },
+                            meta={"node_id": str(agent.node_id)},
+                        ),
+                    )[1],
+                    _assert_node_host_info_response("node_id"),
+                ),
+                EndpointCase(
+                    "with_metadata",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/host-info",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "environment_hostname": "matrix-env",
+                                "metadata": {"region": "lab", "platform": "Linux"},
+                            },
+                            meta={"node_id": str(agent.node_id)},
+                        ),
+                    )[1],
+                    _assert_node_host_info_response("node_id"),
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/host-info",
+                            json={"agent_id": str(agent.id), "environment_hostname": "matrix-env"},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_metadata_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/host-info",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "environment_hostname": "matrix-env",
+                                "metadata": ["bad"],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _agent_job_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/poll",
+            cases=[
+                EndpointCase(
+                    "no_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request("/api/v1/agents/jobs/poll", json={"agent_id": str(agent.id), "agent_token": agent.token}),
+                    )[1],
+                    _assert_job_poll_null,
+                ),
+                EndpointCase(
+                    "dispatches_oldest",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request("/api/v1/agents/jobs/poll", json={"agent_id": str(agent.id), "agent_token": agent.token}),
+                    )[2],
+                    _assert_job_poll_has_job,
+                ),
+                EndpointCase(
+                    "skips_other_agent_jobs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        first := ctx.create_agent_direct(),
+                        second := ctx.create_agent_direct(),
+                        ctx.create_job_api(agent_id=second.id, job_type="agent.ping"),
+                        ctx.create_job_api(agent_id=first.id, job_type="agent.self_check"),
+                        _request("/api/v1/agents/jobs/poll", json={"agent_id": str(first.id), "agent_token": first.token}),
+                    )[4],
+                    _assert_job_poll_has_job,
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/agents/jobs/poll", json={"agent_id": str(agent.id)}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agents/jobs/poll", json={"agent_id": "not-a-uuid", "agent_token": "fb_agent_invalid"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/{job_id}/start",
+            cases=[
+                EndpointCase(
+                    "ping",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/start",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.ping", expected_status="running"),
+                ),
+                EndpointCase(
+                    "self_check",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.self_check"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/start",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.self_check", expected_status="running"),
+                ),
+                EndpointCase(
+                    "metrics_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.collect_metrics_once"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/start",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.collect_metrics_once", expected_status="running"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/agents/jobs/not-a-uuid/start", json={"agent_id": str(agent.id), "agent_token": agent.token}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(f"/api/v1/agents/jobs/{agent_job[1]['id']}/start", json={"agent_id": str(agent_job[0].id)}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/{job_id}/log",
+            cases=[
+                EndpointCase(
+                    "info",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/log",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "level": "info",
+                                "message": "job log line",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_log_response,
+                ),
+                EndpointCase(
+                    "warning",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_running_job(job_type="agent.self_check"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/log",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "level": "warning",
+                                "message": "slow step",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_log_response,
+                ),
+                EndpointCase(
+                    "error",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.collect_metrics_once"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/log",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "level": "error",
+                                "message": "collector retry",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_log_response,
+                ),
+                EndpointCase(
+                    "invalid_level",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/log",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "level": "verbose",
+                                "message": "bad level",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_message",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/log",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "level": "info",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/{job_id}/complete",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/complete",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "result": {"message": "pong"},
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.ping", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_running_job(job_type="agent.self_check"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/complete",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "result": {"ok": True},
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.self_check", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "inspect_payload",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="runtime.capabilities.inspect"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/complete",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "result": {
+                                    "docker_available": True,
+                                    "compose_available": True,
+                                    "runtime": "docker_compose",
+                                    "can_manage_forgebox_deployments": True,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="runtime.capabilities.inspect", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/agents/jobs/not-a-uuid/complete", json={"agent_id": str(agent.id), "agent_token": agent.token, "result": {}}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "wrong_result_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/complete",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token, "result": ["bad"]},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/{job_id}/fail",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.collect_metrics_once"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/fail",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "error_message": "collector unavailable",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.collect_metrics_once", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_running_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/fail",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "error_message": "step failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.ping", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "self_check",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.self_check"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/fail",
+                            json={
+                                "agent_id": str(agent_job[0].id),
+                                "agent_token": agent_job[0].token,
+                                "error_message": "unsupported environment",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.self_check", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/agents/jobs/not-a-uuid/fail", json={"agent_id": str(agent.id), "agent_token": agent.token, "error_message": "bad"}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_error_message",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/fail",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/jobs/{job_id}/reject",
+            cases=[
+                EndpointCase(
+                    "queued",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{job['id']}/reject",
+                            json={"agent_id": str(agent.id), "agent_token": agent.token, "reason": "not needed"},
+                        ),
+                    )[2],
+                    _assert_job_read(expected_type="agent.ping", expected_status="rejected"),
+                ),
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.self_check"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/reject",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token, "reason": "unsupported"},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.self_check", expected_status="rejected"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_running_job(job_type="agent.collect_metrics_once"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/reject",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token, "reason": "unsupported"},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="agent.collect_metrics_once", expected_status="rejected"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/agents/jobs/not-a-uuid/reject", json={"agent_id": str(agent.id), "agent_token": agent.token, "reason": "bad"}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_reason",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        _request(
+                            f"/api/v1/agents/jobs/{agent_job[1]['id']}/reject",
+                            json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _agent_read_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/agents",
+            cases=[
+                EndpointCase("empty", "success", 200, lambda ctx: _request("/api/v1/agents"), _assert_list_response(exact_length=0)),
+                EndpointCase(
+                    "single_agent",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.create_agent_direct(), _request("/api/v1/agents"))[1],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "multiple_agents",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.create_agent_direct(), ctx.create_agent_direct(), _request("/api/v1/agents"))[2],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agents", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/agents", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/agents/{agent_id}",
+            cases=[
+                EndpointCase(
+                    "direct_agent",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/agents/{agent.id}", meta={"agent_id": str(agent.id)}),
+                    )[1],
+                    _assert_agent_read("agent_id"),
+                ),
+                EndpointCase(
+                    "registered_agent",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        reg := ctx.register_agent_api(),
+                        _request(f"/api/v1/agents/{reg['agent_id']}", meta={"agent_id": reg["agent_id"]}),
+                    )[1],
+                    _assert_agent_read("agent_id"),
+                ),
+                EndpointCase(
+                    "second_direct_agent",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(name="beta-agent"),
+                        _request(f"/api/v1/agents/{agent.id}", meta={"agent_id": str(agent.id)}),
+                    )[1],
+                    _assert_agent_read("agent_id"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/agents/{agent_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/agents/{agent.id}", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/agents/{agent_id}/runtime/latest-capabilities",
+            cases=[
+                EndpointCase(
+                    "no_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/agents/{agent.id}/runtime/latest-capabilities"),
+                    )[1],
+                    _assert_json_none,
+                ),
+                EndpointCase(
+                    "valid_capabilities",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.client.post(f"/api/v1/runtime/agents/{agent.id}/inspect").json()["job"],
+                        ctx.poll_job(agent),
+                        ctx.complete_job(
+                            agent,
+                            job["id"],
+                            result={
+                                "docker_available": True,
+                                "compose_available": True,
+                                "runtime": "docker_compose",
+                                "can_manage_forgebox_deployments": True,
+                            },
+                        ),
+                        _request(f"/api/v1/agents/{agent.id}/runtime/latest-capabilities"),
+                    )[4],
+                    _assert_latest_runtime_capabilities,
+                ),
+                EndpointCase(
+                    "invalid_result_shape",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.client.post(f"/api/v1/runtime/agents/{agent.id}/inspect").json()["job"],
+                        ctx.poll_job(agent),
+                        ctx.complete_job(agent, job["id"], result={"message": "missing capability fields"}),
+                        _request(f"/api/v1/agents/{agent.id}/runtime/latest-capabilities"),
+                    )[4],
+                    _assert_json_none,
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/agents/{agent_id}/runtime/latest-capabilities")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/agents/{agent.id}/runtime/latest-capabilities", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _app_template_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/app-templates",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _request("/api/v1/app-templates"), _assert_list_response(min_length=1)),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/app-templates", headers={"accept": "application/json"}),
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/app-templates", headers={"accept": "*/*"}),
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/app-templates", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/app-templates", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/app-templates/{template_id}",
+            cases=[
+                EndpointCase("default", "success", 200, lambda ctx: _request("/api/v1/app-templates/whoami"), _assert_dict_keys("id", "name", "requires", "default_ports")),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/app-templates/whoami", headers={"accept": "application/json"}),
+                    _assert_dict_keys("id", "name", "requires", "default_ports"),
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/app-templates/whoami", headers={"accept": "*/*"}),
+                    _assert_dict_keys("id", "name", "requires", "default_ports"),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/app-templates/whoami", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/app-templates/whoami", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/app-templates/{template_id}/deploy",
+            cases=[
+                EndpointCase(
+                    "basic",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/app-templates/whoami/deploy",
+                            json={"agent_id": str(agent.id), "deployment_name": ctx.unique("whoami")},
+                        ),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_template", "pending"),
+                ),
+                EndpointCase(
+                    "different_name",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/app-templates/whoami/deploy",
+                            json={"agent_id": str(agent.id), "deployment_name": ctx.unique("demo")},
+                        ),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_template", "pending"),
+                ),
+                EndpointCase(
+                    "registered_agent",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        reg := ctx.register_agent_api(),
+                        _request(
+                            "/api/v1/app-templates/whoami/deploy",
+                            json={"agent_id": reg["agent_id"], "deployment_name": ctx.unique("deploy")},
+                        ),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_template", "pending"),
+                ),
+                EndpointCase(
+                    "missing_deployment_name",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request("/api/v1/app-templates/whoami/deploy", json={"agent_id": str(agent.id)}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/app-templates/whoami/deploy",
+                        json={"agent_id": "not-a-uuid", "deployment_name": "whoami-demo"},
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _job_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/jobs",
+            cases=[
+                EndpointCase(
+                    "agent_ping",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request("/api/v1/jobs", json={"agent_id": str(agent.id), "type": "agent.ping", "payload": {}}),
+                    )[1],
+                    _assert_job_read(expected_type="agent.ping", expected_status="queued"),
+                ),
+                EndpointCase(
+                    "inspect",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/jobs",
+                            json={"agent_id": str(agent.id), "type": "runtime.capabilities.inspect", "payload": {}},
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="runtime.capabilities.inspect", expected_status="queued"),
+                ),
+                EndpointCase(
+                    "lifecycle",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        deployment := create_pending_smoke_deployment(ctx.db_session, agent.id),
+                        mark_deployment_status(ctx.db_session, deployment.id, "stopped"),
+                        _request(
+                            "/api/v1/jobs",
+                            json={
+                                "agent_id": str(agent.id),
+                                "type": "runtime.compose.start_deployment",
+                                "payload": {
+                                    "deployment_id": str(deployment.id),
+                                    "deployment_name": deployment.name,
+                                    "runtime_deployment_id": deployment.runtime_deployment_id,
+                                },
+                            },
+                        ),
+                    )[3],
+                    _assert_job_read(expected_type="runtime.compose.start_deployment", expected_status="queued"),
+                ),
+                EndpointCase(
+                    "missing_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request("/api/v1/jobs", json={"agent_id": str(agent.id), "payload": {}}))[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsupported_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request("/api/v1/jobs", json={"agent_id": str(agent.id), "type": "runtime.shell.exec", "payload": {}}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/jobs",
+            cases=[
+                EndpointCase("empty", "success", 200, lambda ctx: _request("/api/v1/jobs"), _assert_list_response(exact_length=0)),
+                EndpointCase(
+                    "with_limit",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        ctx.create_job_api(agent_id=agent.id, job_type="agent.self_check"),
+                        _request("/api/v1/jobs", params={"limit": 2}),
+                    )[3],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "filtered",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        first := ctx.create_agent_direct(),
+                        second := ctx.create_agent_direct(),
+                        ctx.create_job_api(agent_id=first.id, job_type="agent.ping"),
+                        ctx.create_job_api(agent_id=second.id, job_type="agent.self_check"),
+                        _request("/api/v1/jobs", params={"agent_id": str(first.id), "limit": 10}),
+                    )[4],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "invalid_limit",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/jobs", params={"limit": 0}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/jobs", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/jobs/{job_id}",
+            cases=[
+                EndpointCase(
+                    "queued_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}", meta={"job_id": job["id"]}),
+                    )[2],
+                    _assert_job_read(expected_type="agent.ping", id_meta_key="job_id"),
+                ),
+                EndpointCase(
+                    "cancelled_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.self_check"),
+                        ctx.client.post(f"/api/v1/jobs/{job['id']}/cancel"),
+                        _request(f"/api/v1/jobs/{job['id']}", meta={"job_id": job["id"]}),
+                    )[3],
+                    _assert_job_read(expected_type="agent.self_check", id_meta_key="job_id"),
+                ),
+                EndpointCase(
+                    "completed_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_dispatched_job(job_type="agent.ping"),
+                        ctx.complete_job(agent_job[0], agent_job[1]["id"], result={"message": "pong"}),
+                        _request(f"/api/v1/jobs/{agent_job[1]['id']}", meta={"job_id": agent_job[1]['id']}),
+                    )[2],
+                    _assert_job_read(expected_type="agent.ping", id_meta_key="job_id"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/jobs/{job_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/jobs/{job_id}/logs",
+            cases=[
+                EndpointCase(
+                    "queued_logs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}/logs"),
+                    )[2],
+                    _assert_job_logs_list(min_length=1),
+                ),
+                EndpointCase(
+                    "cancelled_logs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        ctx.client.post(f"/api/v1/jobs/{job['id']}/cancel"),
+                        _request(f"/api/v1/jobs/{job['id']}/logs"),
+                    )[3],
+                    _assert_job_logs_list(min_length=2),
+                ),
+                EndpointCase(
+                    "completed_logs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_job := ctx.prepare_running_job(job_type="agent.ping"),
+                        ctx.complete_job(agent_job[0], agent_job[1]["id"], result={"message": "pong"}),
+                        _request(f"/api/v1/jobs/{agent_job[1]['id']}/logs"),
+                    )[2],
+                    _assert_job_logs_list(min_length=3),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/jobs/{job_id}/logs")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}/logs", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/jobs/{job_id}/cancel",
+            cases=[
+                EndpointCase(
+                    "ping_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}/cancel"),
+                    )[2],
+                    _assert_job_read(expected_type="agent.ping", expected_status="cancelled"),
+                ),
+                EndpointCase(
+                    "self_check_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.self_check"),
+                        _request(f"/api/v1/jobs/{job['id']}/cancel"),
+                    )[2],
+                    _assert_job_read(expected_type="agent.self_check", expected_status="cancelled"),
+                ),
+                EndpointCase(
+                    "inspect_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="runtime.capabilities.inspect"),
+                        _request(f"/api/v1/jobs/{job['id']}/cancel"),
+                    )[2],
+                    _assert_job_read(expected_type="runtime.capabilities.inspect", expected_status="cancelled"),
+                ),
+                EndpointCase(
+                    "invalid_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/jobs/{job_id}/cancel")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id, job_type="agent.ping"),
+                        _request(f"/api/v1/jobs/{job['id']}/cancel", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _node_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/nodes",
+            cases=[
+                EndpointCase("local_only", "success", 200, lambda ctx: _request("/api/v1/nodes"), _assert_list_response(min_length=1)),
+                EndpointCase(
+                    "with_remote",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.create_agent_direct(), _request("/api/v1/nodes"))[1],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "with_host_info",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_host_info(agent.node_id, index=1),
+                        _request("/api/v1/nodes"),
+                    )[2],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/nodes/local/refresh",
+            cases=[
+                EndpointCase(
+                    "sample_one",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.stub_local_metrics(index=1), _request("/api/v1/nodes/local/refresh"))[1],
+                    _assert_node_metric_response(),
+                ),
+                EndpointCase(
+                    "sample_two",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.stub_local_metrics(index=2), _request("/api/v1/nodes/local/refresh"))[1],
+                    _assert_node_metric_response(),
+                ),
+                EndpointCase(
+                    "sample_three",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.stub_local_metrics(index=3), _request("/api/v1/nodes/local/refresh"))[1],
+                    _assert_node_metric_response(),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes/local/refresh", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes/local/refresh", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/nodes/local/refresh-host-info",
+            cases=[
+                EndpointCase(
+                    "sample_one",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.stub_local_host_info(index=1), _request("/api/v1/nodes/local/refresh-host-info"))[1],
+                    _assert_node_host_info_response(),
+                ),
+                EndpointCase(
+                    "sample_two",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.stub_local_host_info(index=2), _request("/api/v1/nodes/local/refresh-host-info"))[1],
+                    _assert_node_host_info_response(),
+                ),
+                EndpointCase(
+                    "with_metadata",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.stub_local_host_info(index=3, metadata={"platform": "Linux", "region": "lab"}),
+                        _request("/api/v1/nodes/local/refresh-host-info"),
+                    )[1],
+                    _assert_node_host_info_response(),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes/local/refresh-host-info", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/nodes/local/refresh-host-info", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/nodes/{node_id}",
+            cases=[
+                EndpointCase(
+                    "local_node",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        _request(f"/api/v1/nodes/{node.id}", meta={"node_id": str(node.id)}),
+                    )[1],
+                    _assert_node_detail(expected_name="local-control-plane", node_id_meta_key="node_id"),
+                ),
+                EndpointCase(
+                    "remote_node",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/nodes/{agent.node_id}", meta={"node_id": str(agent.node_id)}),
+                    )[1],
+                    _assert_node_detail(node_id_meta_key="node_id"),
+                ),
+                EndpointCase(
+                    "remote_node_with_metrics",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_metric_snapshot(agent.node_id, index=1),
+                        _request(f"/api/v1/nodes/{agent.node_id}", meta={"node_id": str(agent.node_id)}),
+                    )[2],
+                    _assert_node_detail(node_id_meta_key="node_id"),
+                ),
+                EndpointCase(
+                    "invalid_node_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/nodes/{node_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/nodes/{agent.node_id}", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/nodes/{node_id}/host-info",
+            cases=[
+                EndpointCase(
+                    "no_host_info",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/nodes/{agent.node_id}/host-info"),
+                    )[1],
+                    _assert_host_info_envelope(expect_none=True),
+                ),
+                EndpointCase(
+                    "local_host_info",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_host_info(node.id, index=1),
+                        _request(f"/api/v1/nodes/{node.id}/host-info"),
+                    )[2],
+                    _assert_host_info_envelope(expect_none=False),
+                ),
+                EndpointCase(
+                    "remote_host_info",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_host_info(agent.node_id, index=2),
+                        _request(f"/api/v1/nodes/{agent.node_id}/host-info"),
+                    )[2],
+                    _assert_host_info_envelope(expect_none=False),
+                ),
+                EndpointCase(
+                    "invalid_node_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/nodes/{node_id}/host-info")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(f"/api/v1/nodes/{agent.node_id}/host-info", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/nodes/{node_id}/metrics",
+            cases=[
+                EndpointCase(
+                    "empty",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        _request(f"/api/v1/nodes/{node.id}/metrics"),
+                    )[1],
+                    _assert_list_response(exact_length=0),
+                ),
+                EndpointCase(
+                    "with_snapshots",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_metric_snapshot(node.id, index=1),
+                        ctx.add_metric_snapshot(node.id, index=2),
+                        _request(f"/api/v1/nodes/{node.id}/metrics"),
+                    )[3],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "with_limit",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_metric_snapshot(node.id, index=1),
+                        ctx.add_metric_snapshot(node.id, index=2),
+                        _request(f"/api/v1/nodes/{node.id}/metrics", params={"limit": 1}),
+                    )[3],
+                    _assert_list_response(exact_length=1),
+                ),
+                EndpointCase(
+                    "invalid_limit",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        _request(f"/api/v1/nodes/{node.id}/metrics", params={"limit": 0}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        _request(f"/api/v1/nodes/{node.id}/metrics", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/nodes/{node_id}/metrics/latest",
+            cases=[
+                EndpointCase(
+                    "local_latest",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_metric_snapshot(node.id, index=1),
+                        _request(f"/api/v1/nodes/{node.id}/metrics/latest", meta={"node_id": str(node.id)}),
+                    )[2],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "updated_latest",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_metric_snapshot(node.id, index=1),
+                        ctx.add_metric_snapshot(node.id, index=3),
+                        _request(f"/api/v1/nodes/{node.id}/metrics/latest", meta={"node_id": str(node.id)}),
+                    )[3],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "remote_latest",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_metric_snapshot(agent.node_id, index=2),
+                        _request(f"/api/v1/nodes/{agent.node_id}/metrics/latest", meta={"node_id": str(agent.node_id)}),
+                    )[2],
+                    _assert_node_metric_response("node_id"),
+                ),
+                EndpointCase(
+                    "invalid_node_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/nodes/{node_id}/metrics/latest")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        node := ensure_local_node(ctx.db_session),
+                        ctx.add_metric_snapshot(node.id, index=1),
+                        _request(f"/api/v1/nodes/{node.id}/metrics/latest", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _deployment_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/deployments",
+            cases=[
+                EndpointCase("empty", "success", 200, lambda ctx: _request("/api/v1/deployments"), _assert_list_response(exact_length=0)),
+                EndpointCase(
+                    "with_limit",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        created := ctx.create_smoke_deployment(status="pending"),
+                        _request("/api/v1/deployments", params={"limit": 10}),
+                    )[1],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "filtered_by_status",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.create_smoke_deployment(status="running"),
+                        ctx.create_template_deployment(status="stopped"),
+                        _request("/api/v1/deployments", params={"status": "running", "limit": 10}),
+                    )[2],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "invalid_limit",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/deployments", params={"limit": 0}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/deployments", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/deployments/{deployment_id}",
+            cases=[
+                EndpointCase(
+                    "smoke_pending",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(
+                            f"/api/v1/deployments/{agent_deployment[1].id}",
+                            meta={"deployment_id": str(agent_deployment[1].id)},
+                        ),
+                    )[1],
+                    _assert_dict_keys("id", "agent_id", "node_id", "status", "metadata"),
+                ),
+                EndpointCase(
+                    "template_stopped",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="stopped"),
+                        _request(
+                            f"/api/v1/deployments/{agent_deployment[1].id}",
+                            meta={"deployment_id": str(agent_deployment[1].id)},
+                        ),
+                    )[1],
+                    _assert_dict_keys("id", "agent_id", "node_id", "status", "metadata"),
+                ),
+                EndpointCase(
+                    "removed",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="removed"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}"),
+                    )[1],
+                    _assert_dict_keys("id", "agent_id", "node_id", "status", "metadata"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/deployments/{deployment_id}/events",
+            cases=[
+                EndpointCase(
+                    "smoke_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/events"),
+                    )[1],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "template_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/events"),
+                    )[1],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "after_refresh",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        ctx.client.post(f"/api/v1/deployments/{agent_deployment[1].id}/refresh"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/events"),
+                    )[2],
+                    _assert_list_response(min_length=2),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/events")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/events", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/deployments/{deployment_id}/jobs",
+            cases=[
+                EndpointCase(
+                    "no_jobs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/jobs"),
+                    )[1],
+                    _assert_list_response(exact_length=0),
+                ),
+                EndpointCase(
+                    "template_job",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/jobs"),
+                    )[1],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "multiple_jobs",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        ctx.client.post(f"/api/v1/deployments/{agent_deployment[1].id}/refresh"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/jobs"),
+                    )[2],
+                    _assert_list_response(min_length=1),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/jobs")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/jobs", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _deployment_action_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/deployments/{deployment_id}/refresh",
+            cases=[
+                EndpointCase(
+                    "pending",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/refresh"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.refresh_deployment", "refreshing"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/refresh", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.refresh_deployment", "refreshing"),
+                ),
+                EndpointCase(
+                    "stopped_template",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="stopped"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/refresh", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.refresh_deployment", "refreshing"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/refresh")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/refresh", json={"compose_yaml": "services: {}"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/deployments/{deployment_id}/start",
+            cases=[
+                EndpointCase(
+                    "stopped_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="stopped"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/start"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.start_deployment"),
+                ),
+                EndpointCase(
+                    "stopped_template",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="stopped"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/start", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.start_deployment"),
+                ),
+                EndpointCase(
+                    "failed_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="failed"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/start", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.start_deployment"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/start")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="stopped"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/start", json={"image": "nginx:latest"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/deployments/{deployment_id}/stop",
+            cases=[
+                EndpointCase(
+                    "running_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/stop"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_deployment"),
+                ),
+                EndpointCase(
+                    "unknown_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="unknown"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/stop", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_deployment"),
+                ),
+                EndpointCase(
+                    "running_template",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/stop", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_deployment"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/stop")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/stop", json={"ports": ["80:80"]}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/deployments/{deployment_id}/restart",
+            cases=[
+                EndpointCase(
+                    "running_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/restart"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.restart_deployment", "restarting"),
+                ),
+                EndpointCase(
+                    "unknown_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="unknown"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/restart", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.restart_deployment", "restarting"),
+                ),
+                EndpointCase(
+                    "running_template",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/restart", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.restart_deployment", "restarting"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/restart")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/restart", json={"volumes": ["/:/host"]}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/deployments/{deployment_id}/remove",
+            cases=[
+                EndpointCase(
+                    "pending_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/remove"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_deployment", "removing"),
+                ),
+                EndpointCase(
+                    "running_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/remove", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_deployment", "removing"),
+                ),
+                EndpointCase(
+                    "stopped_template",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(status="stopped"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/remove", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_deployment", "removing"),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/deployments/{deployment_id}/remove")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/deployments/{agent_deployment[1].id}/remove", json={"env": {"A": "B"}}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _runtime_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/runtime/agents/{agent_id}/inspect",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/inspect"))[1],
+                    _assert_runtime_job_queued("runtime.capabilities.inspect"),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/inspect", json={}))[1],
+                    _assert_runtime_job_queued("runtime.capabilities.inspect"),
+                ),
+                EndpointCase(
+                    "null_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/inspect", json=None))[1],
+                    _assert_runtime_job_queued("runtime.capabilities.inspect"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/runtime/agents/{agent_id}/inspect")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/inspect", json={"compose_yaml": "services: {}"}))[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/runtime/agents/{agent_id}/smoke-app/deploy",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/deploy"))[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_smoke_app", "pending"),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/deploy", json={}))[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_smoke_app", "pending"),
+                ),
+                EndpointCase(
+                    "null_body",
+                    "success",
+                    201,
+                    lambda ctx: (reg := ctx.register_agent_api(), _request(f"/api/v1/runtime/agents/{reg['agent_id']}/smoke-app/deploy", json=None))[1],
+                    _assert_runtime_deployment_job("runtime.compose.deploy_smoke_app", "pending"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/runtime/agents/{agent_id}/smoke-app/deploy")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/deploy", json={"image": "nginx:latest"}))[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/runtime/agents/{agent_id}/smoke-app/list",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/list"))[1],
+                    _assert_runtime_job_queued("runtime.compose.list_deployments"),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    201,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/list", json={}))[1],
+                    _assert_runtime_job_queued("runtime.compose.list_deployments"),
+                ),
+                EndpointCase(
+                    "null_body",
+                    "success",
+                    201,
+                    lambda ctx: (reg := ctx.register_agent_api(), _request(f"/api/v1/runtime/agents/{reg['agent_id']}/smoke-app/list", json=None))[1],
+                    _assert_runtime_job_queued("runtime.compose.list_deployments"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/runtime/agents/{agent_id}/smoke-app/list")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (agent := ctx.create_agent_direct(), _request(f"/api/v1/runtime/agents/{agent.id}/smoke-app/list", json={"ports": ["80:80"]}))[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/runtime/agents/{agent_id}/smoke-app/stop",
+            cases=[
+                EndpointCase(
+                    "pending_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/stop"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_smoke_app"),
+                ),
+                EndpointCase(
+                    "running_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/stop", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_smoke_app"),
+                ),
+                EndpointCase(
+                    "failed_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="failed"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/stop", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.stop_smoke_app"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/runtime/agents/{agent_id}/smoke-app/stop")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/stop", json={"volumes": ["/:/host"]}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/runtime/agents/{agent_id}/smoke-app/remove",
+            cases=[
+                EndpointCase(
+                    "pending_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/remove"),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_smoke_app", "removing"),
+                ),
+                EndpointCase(
+                    "running_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="running"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/remove", json={}),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_smoke_app", "removing"),
+                ),
+                EndpointCase(
+                    "stopped_smoke",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="stopped"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/remove", json=None),
+                    )[1],
+                    _assert_runtime_deployment_job("runtime.compose.remove_smoke_app", "removing"),
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/runtime/agents/{agent_id}/smoke-app/remove")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_smoke_deployment(status="pending"),
+                        _request(f"/api/v1/runtime/agents/{agent_deployment[0].id}/smoke-app/remove", json={"env": {"A": "B"}}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+ENDPOINT_SPECS: list[EndpointSpec] = [
+    *_health_specs(),
+    *_system_specs(),
+    *_join_token_specs(),
+    *_agent_registration_specs(),
+    *_agent_mutation_specs(),
+    *_agent_job_specs(),
+    *_agent_read_specs(),
+    *_app_template_specs(),
+    *_job_specs(),
+    *_node_specs(),
+    *_deployment_specs(),
+    *_deployment_action_specs(),
+    *_runtime_specs(),
+]
+
+
+def _iter_spec_cases() -> Iterable[tuple[EndpointSpec, EndpointCase]]:
+    for spec in ENDPOINT_SPECS:
+        for case in spec.cases:
+            yield spec, case
+
+
+def test_every_endpoint_has_exactly_five_cases() -> None:
+    for spec in ENDPOINT_SPECS:
+        assert len(spec.cases) == 5, f"{spec.method} {spec.path_template} must have exactly 5 cases"
+
+
+def test_every_endpoint_has_three_success_and_two_bad_request_cases() -> None:
+    for spec in ENDPOINT_SPECS:
+        success_count = sum(case.kind == "success" for case in spec.cases)
+        bad_request_count = sum(case.kind == "bad_request" for case in spec.cases)
+        assert success_count == 3, f"{spec.method} {spec.path_template} must have 3 success cases"
+        assert bad_request_count == 2, f"{spec.method} {spec.path_template} must have 2 bad_request cases"
+        assert all(
+            case.expected_status == 400 for case in spec.cases if case.kind == "bad_request"
+        ), f"{spec.method} {spec.path_template} bad_request cases must expect 400"
+
+
+def test_endpoint_matrix_covers_all_application_routes() -> None:
+    actual_routes = _iter_application_routes()
+    declared_routes = {(spec.method, spec.path_template) for spec in ENDPOINT_SPECS}
+    assert declared_routes == actual_routes
+
+
+@pytest.mark.parametrize(
+    ("spec", "case"),
+    list(_iter_spec_cases()),
+    ids=lambda item: f"{item.method} {item.path_template}" if isinstance(item, EndpointSpec) else item.name,
+)
+def test_endpoint_resilience_matrix(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    spec: EndpointSpec,
+    case: EndpointCase,
+) -> None:
+    ctx = MatrixContext(client, db_session, monkeypatch)
+    prepared = case.build_request(ctx)
+    response = ctx.request(spec.method, prepared)
+
+    assert response.status_code == case.expected_status
+    assert response.status_code < 500
+    _assert_no_sensitive_response(response, case)
+
+    if case.assert_response is not None:
+        case.assert_response(ctx, response, prepared)

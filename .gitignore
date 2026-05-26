@@ -17,3 +17,4 @@ coverage/
 /apps/api/pytest-*/
 /apps/api/tmp/
 /apps/agent/pytest-*/
+/docs/issues

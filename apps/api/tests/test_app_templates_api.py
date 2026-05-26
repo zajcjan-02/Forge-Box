@@ -216,5 +216,5 @@ def test_app_template_deploy_endpoint_rejects_runtime_override_fields(
         },
     )
 
-    assert response.status_code == 422
+    assert response.status_code == 400
     assert "token_hash" not in response.text

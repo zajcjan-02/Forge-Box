@@ -1,7 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
 
+from app.api.request_validation import (
+    reject_unexpected_query_params,
+    request_validation_exception_to_bad_request,
+)
 from app.api.router import api_router
 from app.api.v1.health import router as health_router
 from app.core.config import get_settings
@@ -32,8 +37,13 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         lifespan=lifespan,
     )
-    application.include_router(health_router)
-    application.include_router(api_router, prefix=settings.api_v1_prefix)
+    application.add_exception_handler(RequestValidationError, request_validation_exception_to_bad_request)
+    application.include_router(health_router, dependencies=[Depends(reject_unexpected_query_params)])
+    application.include_router(
+        api_router,
+        prefix=settings.api_v1_prefix,
+        dependencies=[Depends(reject_unexpected_query_params)],
+    )
     return application
 
 

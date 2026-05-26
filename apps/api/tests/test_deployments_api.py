@@ -470,7 +470,7 @@ def test_runtime_helper_endpoints_reject_unsafe_payloads(
 
     response = client.post(f"/api/v1/runtime/agents/{agent.id}/{path_suffix}", json=payload)
 
-    assert response.status_code == 422
+    assert response.status_code == 400
     assert "token_hash" not in response.text
 
 
@@ -495,5 +495,5 @@ def test_deployment_lifecycle_endpoints_reject_unsafe_payloads(
 
     response = client.post(f"/api/v1/deployments/{deployment.id}/{action}", json=payload)
 
-    assert response.status_code == 422
+    assert response.status_code == 400
     assert "token_hash" not in response.text
