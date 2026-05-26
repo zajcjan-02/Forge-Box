@@ -7,6 +7,12 @@ from app.services.deployment_exceptions import (
     DeploymentNotFoundError,
     DeploymentValidationError,
 )
+from app.services.gateway_exceptions import (
+    GatewayRouteConflictError,
+    GatewayRouteNotFoundError,
+    GatewayRouteValidationError,
+    GatewayUnavailableError,
+)
 from app.services.job_exceptions import (
     JobAccessError,
     JobConflictError,
@@ -16,14 +22,33 @@ from app.services.job_exceptions import (
 
 
 def raise_job_api_error(exc: Exception) -> None:
-    if isinstance(exc, (AgentNotFoundError, JobNotFoundError, DeploymentNotFoundError, AppTemplateNotFoundError)):
+    if isinstance(
+        exc,
+        (
+            AgentNotFoundError,
+            JobNotFoundError,
+            DeploymentNotFoundError,
+            AppTemplateNotFoundError,
+            GatewayRouteNotFoundError,
+        ),
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     if isinstance(exc, AgentAuthenticationError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     if isinstance(exc, JobAccessError):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    if isinstance(exc, (JobConflictError, DeploymentConflictError)):
+    if isinstance(exc, GatewayUnavailableError):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if isinstance(exc, (JobConflictError, DeploymentConflictError, GatewayRouteConflictError)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if isinstance(exc, (JobValidationError, DeploymentValidationError, AppTemplateValidationError)):
+    if isinstance(
+        exc,
+        (
+            JobValidationError,
+            DeploymentValidationError,
+            AppTemplateValidationError,
+            GatewayRouteValidationError,
+        ),
+    ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     raise exc

@@ -22,6 +22,7 @@ def _cleanup_database(session: Session) -> None:
         "agents",
         "deployment_events",
         "deployments",
+        "gateway_routes",
         "job_logs",
         "jobs",
         "node_host_info",

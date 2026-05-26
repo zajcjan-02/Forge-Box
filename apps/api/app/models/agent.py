@@ -37,6 +37,7 @@ class Agent(Base):
 
     node = relationship("Node", back_populates="agents")
     deployments = relationship("Deployment", back_populates="agent", cascade="all, delete-orphan")
+    gateway_routes = relationship("GatewayRoute", back_populates="agent", cascade="all, delete-orphan")
     jobs = relationship("Job", back_populates="agent", cascade="all, delete-orphan")
 
     @property

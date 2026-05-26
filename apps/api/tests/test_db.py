@@ -61,3 +61,20 @@ def test_stage5b_deployment_tables_and_job_link_exist_after_migration(configured
     assert inspector.has_table("deployments") is True
     assert inspector.has_table("deployment_events") is True
     assert "deployment_id" in job_columns
+
+
+def test_stage10b_gateway_route_table_exists_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    gateway_route_columns = {column["name"] for column in inspector.get_columns("gateway_routes")}
+
+    assert inspector.has_table("gateway_routes") is True
+    assert {
+        "deployment_id",
+        "node_id",
+        "agent_id",
+        "route_slug",
+        "public_path",
+        "local_url",
+        "upstream_url",
+        "status",
+    } <= gateway_route_columns

@@ -12,6 +12,7 @@ from app.schemas.deployment import (
     RuntimeDeploymentJobResponse,
     RuntimeHelperRequest,
 )
+from app.schemas.gateway import GatewayRouteCreateRequest, GatewayRouteRead
 from app.schemas.job import JobListItem
 from app.services.deployments import (
     DEFAULT_DEPLOYMENTS_LIMIT,
@@ -21,6 +22,7 @@ from app.services.deployments import (
     get_deployment_jobs,
     list_deployments,
 )
+from app.services.gateway_routes import create_gateway_route
 
 router = APIRouter(prefix="/deployments", tags=["deployments"])
 
@@ -74,6 +76,27 @@ def get_deployment_jobs_endpoint(
 ) -> list[JobListItem]:
     try:
         return get_deployment_jobs(db, deployment_id)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/{deployment_id}/gateway-route",
+    response_model=GatewayRouteRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_deployment_gateway_route_endpoint(
+    deployment_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: GatewayRouteCreateRequest,
+) -> GatewayRouteRead:
+    try:
+        route = create_gateway_route(
+            db,
+            deployment_id=deployment_id,
+            route_slug=payload.route_slug,
+        )
+        return GatewayRouteRead.model_validate(route)
     except Exception as exc:
         raise_job_api_error(exc)
 

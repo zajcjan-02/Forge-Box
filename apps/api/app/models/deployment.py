@@ -49,4 +49,9 @@ class Deployment(Base):
         back_populates="deployment",
         cascade="all, delete-orphan",
     )
+    gateway_routes = relationship(
+        "GatewayRoute",
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+    )
     jobs = relationship("Job", back_populates="deployment")

@@ -35,11 +35,24 @@ services:
       FORGEBOX_HOST_DISPLAY_NAME: ${FORGEBOX_HOST_DISPLAY_NAME:-local-control-plane-host}
       FORGEBOX_ENVIRONMENT_TYPE: ${FORGEBOX_ENVIRONMENT_TYPE:-container}
       FORGEBOX_AGENT_STALE_AFTER_SECONDS: ${FORGEBOX_AGENT_STALE_AFTER_SECONDS:-60}
+      FORGEBOX_GATEWAY_INTERNAL_URL: ${FORGEBOX_GATEWAY_INTERNAL_URL:-http://gateway:8080}
+      FORGEBOX_GATEWAY_ADMIN_URL: ${FORGEBOX_GATEWAY_ADMIN_URL:-http://gateway:2019}
+      FORGEBOX_GATEWAY_REQUEST_TIMEOUT_SECONDS: ${FORGEBOX_GATEWAY_REQUEST_TIMEOUT_SECONDS:-3}
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "8000:8000"
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
 
   web:
     build:

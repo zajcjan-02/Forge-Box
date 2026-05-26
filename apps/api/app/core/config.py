@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     forgebox_host_display_name: str | None = None
     forgebox_environment_type: str | None = None
     forgebox_agent_stale_after_seconds: int = 60
+    forgebox_gateway_internal_url: str = "http://gateway:8080"
+    forgebox_gateway_admin_url: str = "http://gateway:2019"
+    forgebox_gateway_request_timeout_seconds: float = 3.0
 
     @property
     def sqlalchemy_database_url(self) -> str:
@@ -35,6 +38,10 @@ class Settings(BaseSettings):
             f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+
+    @property
+    def forgebox_gateway_health_url(self) -> str:
+        return f"{self.forgebox_gateway_internal_url.rstrip('/')}/health"
 
 
 @lru_cache
