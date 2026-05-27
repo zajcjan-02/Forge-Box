@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { DeploymentGatewayRoutes } from "../../../components/deployment-gateway-routes";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import {
   RuntimeActionButtons,
@@ -10,7 +11,7 @@ import { Card } from "../../../components/ui/Card";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { JsonBlock } from "../../../components/ui/JsonBlock";
-import { getDeployment, getDeploymentEvents, getDeploymentJobs } from "../../../lib/api";
+import { getDeployment, getDeploymentEvents, getDeploymentJobs, getGatewayRoutes } from "../../../lib/api";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type DeploymentDetailPageProps = {
@@ -45,7 +46,11 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     );
   }
 
-  const [events, jobs] = await Promise.all([getDeploymentEvents(id), getDeploymentJobs(id)]);
+  const [events, jobs, gatewayRoutes] = await Promise.all([
+    getDeploymentEvents(id),
+    getDeploymentJobs(id),
+    getGatewayRoutes({ deploymentId: id }),
+  ]);
   const actions: RuntimeActionButtonConfig[] = [];
   const templateId = typeof deployment.metadata?.template_id === "string" ? deployment.metadata.template_id : null;
   const lastLifecycleJob = jobs.find((job) => LIFECYCLE_JOB_TYPES.has(job.type));
@@ -203,6 +208,11 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
           </div>
         </Card>
       </div>
+      <DeploymentGatewayRoutes
+        deploymentId={deployment.id}
+        deploymentName={deployment.name}
+        initialRoutes={gatewayRoutes}
+      />
       <Card title="Runtime Metadata" description="Sanitized runtime metadata stored for this deployment record.">
         <JsonBlock value={deployment.metadata} />
       </Card>

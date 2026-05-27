@@ -19,6 +19,7 @@ describe("AppShell", () => {
       "href",
       "/deployments",
     );
+    expect(screen.getByRole("link", { name: "Gateway" })).toHaveAttribute("href", "/gateway/routes");
     expect(screen.getByText("Test content")).toBeInTheDocument();
   });
 });

@@ -232,3 +232,47 @@ export type AppTemplateDeployResponse = {
   deployment: DeploymentRecord;
   job: JobRecord;
 };
+
+export type GatewayRouteStatus =
+  | "pending"
+  | "active"
+  | "disabled"
+  | "failed"
+  | "removed"
+  | "unknown";
+
+export type GatewayRouteRecord = {
+  id: string;
+  deployment_id: string;
+  node_id: string;
+  agent_id: string;
+  route_slug: string;
+  public_path: string;
+  local_url: string;
+  upstream_url: string;
+  status: GatewayRouteStatus;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  last_applied_at: string | null;
+  disabled_at: string | null;
+  removed_at: string | null;
+};
+
+export type GatewayRouteFilters = {
+  deploymentId?: string;
+  status?: GatewayRouteStatus;
+};
+
+export type GatewayConfigApplyRecord = {
+  applied: boolean;
+  route_count: number;
+  route_ids: string[];
+  applied_at: string;
+};
+
+export type GatewayHealthRecord = {
+  reachable: boolean;
+  status: string;
+  detail: string | null;
+};

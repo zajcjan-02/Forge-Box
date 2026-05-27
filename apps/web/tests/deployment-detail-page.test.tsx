@@ -5,12 +5,14 @@ const apiMocks = vi.hoisted(() => ({
   getDeployment: vi.fn(),
   getDeploymentEvents: vi.fn(),
   getDeploymentJobs: vi.fn(),
+  getGatewayRoutes: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
   getDeployment: apiMocks.getDeployment,
   getDeploymentEvents: apiMocks.getDeploymentEvents,
   getDeploymentJobs: apiMocks.getDeploymentJobs,
+  getGatewayRoutes: apiMocks.getGatewayRoutes,
   getDeployments: vi.fn(async () => []),
   getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
@@ -44,9 +46,10 @@ describe("DeploymentDetailPage", () => {
     apiMocks.getDeployment.mockReset();
     apiMocks.getDeploymentEvents.mockReset();
     apiMocks.getDeploymentJobs.mockReset();
+    apiMocks.getGatewayRoutes.mockReset();
   });
 
-  it("renders overview, events, linked jobs, and lifecycle actions", async () => {
+  it("renders overview, gateway routes, events, linked jobs, and lifecycle actions", async () => {
     apiMocks.getDeployment.mockResolvedValue({
       id: "deployment-1",
       node_id: "node-1",
@@ -92,6 +95,25 @@ describe("DeploymentDetailPage", () => {
         completed_at: "2026-05-23T10:05:00Z",
       },
     ]);
+    apiMocks.getGatewayRoutes.mockResolvedValue([
+      {
+        id: "route-1",
+        deployment_id: "deployment-1",
+        node_id: "node-1",
+        agent_id: "agent-1",
+        route_slug: "whoami-demo",
+        public_path: "/apps/whoami-demo",
+        local_url: "http://localhost:8080/apps/whoami-demo",
+        upstream_url: "http://host.docker.internal:18081",
+        status: "active",
+        metadata: { token_hash: "deadbeef" },
+        created_at: "2026-05-23T10:00:00Z",
+        updated_at: "2026-05-23T10:05:00Z",
+        last_applied_at: "2026-05-23T10:05:00Z",
+        disabled_at: null,
+        removed_at: null,
+      },
+    ]);
 
     const page = await DeploymentDetailPage({
       params: Promise.resolve({ id: "deployment-1" }),
@@ -104,6 +126,9 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getByText("Deployment ID: deployment-1")).toBeInTheDocument();
     expect(screen.getAllByText("running").length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: "Runtime Metadata" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Gateway Routes" })).toBeInTheDocument();
+    expect(screen.getByText("whoami-demo")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "http://localhost:8080/apps/whoami-demo" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Linked Jobs" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "runtime.compose.refresh_deployment" })[0]).toHaveAttribute(
       "href",
@@ -115,7 +140,7 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getByRole("button", { name: "Refresh status" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Restart" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove" }).length).toBeGreaterThan(0);
     expect(screen.queryByText("token_hash")).not.toBeInTheDocument();
   });
 
@@ -139,6 +164,7 @@ describe("DeploymentDetailPage", () => {
     });
     apiMocks.getDeploymentEvents.mockResolvedValue([]);
     apiMocks.getDeploymentJobs.mockResolvedValue([]);
+    apiMocks.getGatewayRoutes.mockResolvedValue([]);
 
     const page = await DeploymentDetailPage({
       params: Promise.resolve({ id: "deployment-2" }),
@@ -149,6 +175,7 @@ describe("DeploymentDetailPage", () => {
     expect(
       screen.getByText("Removed deployments cannot be started unless redeploy is implemented later."),
     ).toBeInTheDocument();
+    expect(screen.getByText("No gateway route configured.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
     expect(screen.getByText("Template ID: whoami")).toBeInTheDocument();
   });

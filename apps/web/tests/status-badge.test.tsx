@@ -9,6 +9,15 @@ describe("StatusBadge", () => {
     expect(screen.getByText("running")).toBeInTheDocument();
   });
 
+  it.each(["pending", "active", "disabled", "failed", "removed"])(
+    "renders gateway route status %s",
+    (status) => {
+      render(<StatusBadge status={status} />);
+
+      expect(screen.getByText(status)).toBeInTheDocument();
+    },
+  );
+
   it("renders unknown statuses safely", () => {
     render(<StatusBadge status="mystery-state" />);
 

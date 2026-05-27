@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: "/agents", label: "Agents" },
   { href: "/jobs", label: "Jobs" },
   { href: "/deployments", label: "Deployments" },
+  { href: "/gateway/routes", label: "Gateway" },
 ];
 
 type AppShellProps = {

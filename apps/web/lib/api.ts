@@ -14,6 +14,10 @@ import type {
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
+  GatewayConfigApplyRecord,
+  GatewayHealthRecord,
+  GatewayRouteFilters,
+  GatewayRouteRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
@@ -36,6 +40,10 @@ export type {
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
+  GatewayConfigApplyRecord,
+  GatewayHealthRecord,
+  GatewayRouteFilters,
+  GatewayRouteRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
@@ -150,6 +158,63 @@ export async function getDeploymentEvents(id: string): Promise<DeploymentEventRe
 
 export async function getDeploymentJobs(id: string): Promise<JobListItem[]> {
   return fetchCollection<JobListItem>(`/api/v1/deployments/${id}/jobs`);
+}
+
+export async function getGatewayRoutes(filters?: GatewayRouteFilters): Promise<GatewayRouteRecord[]> {
+  const routes = await fetchCollection<GatewayRouteRecord>("/api/v1/gateway/routes");
+  return routes.filter((route) => {
+    if (filters?.deploymentId && route.deployment_id !== filters.deploymentId) {
+      return false;
+    }
+    if (filters?.status && route.status !== filters.status) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export async function getGatewayRoute(id: string): Promise<GatewayRouteRecord | null> {
+  return fetchResource<GatewayRouteRecord>(`/api/v1/gateway/routes/${id}`);
+}
+
+export async function createDeploymentGatewayRoute(deploymentId: string, routeSlug: string) {
+  return requestJson<GatewayRouteRecord>(`/api/v1/deployments/${deploymentId}/gateway-route`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      route_slug: routeSlug,
+    }),
+  });
+}
+
+export async function applyGatewayRoute(routeId: string) {
+  return requestJson<GatewayRouteRecord>(`/api/v1/gateway/routes/${routeId}/apply`, {
+    method: "POST",
+  });
+}
+
+export async function disableGatewayRoute(routeId: string) {
+  return requestJson<GatewayRouteRecord>(`/api/v1/gateway/routes/${routeId}/disable`, {
+    method: "POST",
+  });
+}
+
+export async function removeGatewayRoute(routeId: string) {
+  return requestJson<GatewayRouteRecord>(`/api/v1/gateway/routes/${routeId}/remove`, {
+    method: "POST",
+  });
+}
+
+export async function applyGatewayConfig() {
+  return requestJson<GatewayConfigApplyRecord>("/api/v1/gateway/config/apply", {
+    method: "POST",
+  });
+}
+
+export async function getGatewayHealth() {
+  return requestJson<GatewayHealthRecord>("/api/v1/gateway/health");
 }
 
 export async function getJobs(filters?: JobFilters): Promise<JobListItem[]> {
