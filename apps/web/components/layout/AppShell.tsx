@@ -35,7 +35,7 @@ export function AppShell({ children }: AppShellProps) {
               </p>
             </div>
             <div className="flex gap-2 lg:flex-col lg:items-start">
-              <Badge variant="accent">Stage 7</Badge>
+              <Badge variant="accent">Stage 10</Badge>
               <Badge variant="neutral">Local Dev</Badge>
             </div>
           </div>
@@ -59,7 +59,7 @@ export function AppShell({ children }: AppShellProps) {
                   Infrastructure View
                 </p>
                 <p className="text-sm text-slate-400">
-                  Curated built-in templates on top of the Stage 6 dashboard shell.
+                  Local control plane for templates, deployments, gateway routes, nodes, agents, and jobs.
                 </p>
               </div>
               <div className="flex gap-2">
