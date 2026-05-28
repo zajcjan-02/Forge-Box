@@ -378,6 +378,149 @@ def _assert_gateway_health(expected_reachable: bool, expected_status: str) -> Re
     return _assert
 
 
+def _assert_backup_policy(expected_enabled: bool | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {
+            "id",
+            "deployment_id",
+            "agent_id",
+            "node_id",
+            "name",
+            "target_type",
+            "target_config",
+            "scopes",
+            "enabled",
+        }
+        if expected_enabled is not None:
+            assert body["enabled"] is expected_enabled
+
+    return _assert
+
+
+def _assert_backup_policy_list(
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    *,
+    expected_enabled: bool | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        for item in body:
+            assert set(item) >= {
+                "id",
+                "deployment_id",
+                "agent_id",
+                "node_id",
+                "name",
+                "target_type",
+                "target_config",
+                "scopes",
+                "enabled",
+            }
+            if expected_enabled is not None:
+                assert item["enabled"] is expected_enabled
+
+    return _assert
+
+
+def _assert_backup_run(expected_status: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {
+            "id",
+            "policy_id",
+            "deployment_id",
+            "agent_id",
+            "node_id",
+            "job_id",
+            "status",
+            "artifact_name",
+            "metadata",
+        }
+        if expected_status is not None:
+            assert body["status"] == expected_status
+
+    return _assert
+
+
+def _assert_backup_run_list(
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    *,
+    expected_status: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        for item in body:
+            assert set(item) >= {
+                "id",
+                "policy_id",
+                "deployment_id",
+                "agent_id",
+                "node_id",
+                "job_id",
+                "status",
+                "artifact_name",
+                "metadata",
+            }
+            if expected_status is not None:
+                assert item["status"] == expected_status
+
+    return _assert
+
+
+def _assert_backup_run_job_response(expected_status: str = "queued") -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert isinstance(body["backup_run"], dict)
+        assert isinstance(body["job"], dict)
+        assert body["backup_run"]["status"] == expected_status
+        assert body["job"]["type"] == "backup.deployment.create"
+        assert set(body["job"]["payload"]) == {"backup_run_id", "policy_id", "deployment_id"}
+        assert body["backup_run"]["job_id"] == body["job"]["id"]
+
+    return _assert
+
+
+def _assert_backup_event_list(
+    min_length: int,
+    *,
+    expected_last_event_type: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        assert len(body) >= min_length
+        for item in body:
+            assert set(item) >= {
+                "id",
+                "backup_run_id",
+                "level",
+                "event_type",
+                "message",
+                "metadata",
+                "created_at",
+            }
+        if expected_last_event_type is not None:
+            assert body[-1]["event_type"] == expected_last_event_type
+
+    return _assert
+
+
 def _assert_latest_runtime_capabilities(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
     body = response.json()
     assert isinstance(body, dict)
@@ -514,6 +657,15 @@ class MatrixContext:
         assert response.status_code == 200
         return response.json()
 
+    def dispatch_job(self, agent: AgentFixture, job_id: str) -> dict[str, Any]:
+        for _ in range(10):
+            polled = self.poll_job(agent)
+            job = polled["job"]
+            assert job is not None
+            if job["id"] == job_id:
+                return job
+        raise AssertionError(f"Job {job_id} was not dispatched for agent {agent.id}.")
+
     def complete_job(
         self,
         agent: AgentFixture,
@@ -567,6 +719,35 @@ class MatrixContext:
             f"/api/v1/deployments/{deployment_id}/gateway-route",
             json={"route_slug": route_slug},
         )
+        assert response.status_code == 201
+        return response.json()
+
+    def create_backup_policy_api(
+        self,
+        *,
+        deployment_id: UUID,
+        name: str | None = None,
+        scopes: Sequence[str] | None = None,
+        target_config: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "deployment_id": str(deployment_id),
+            "name": name or self.unique("backup-policy"),
+            "target_type": "local_agent_filesystem",
+            "scopes": list(scopes or ["deployment_metadata", "deployment_compose_directory"]),
+        }
+        if target_config is not None:
+            payload["target_config"] = dict(target_config)
+        response = self.client.post("/api/v1/backup-policies", json=payload)
+        assert response.status_code == 201
+        return response.json()
+
+    def create_backup_run_api(self, *, policy_id: UUID | str, json: Any = UNSET) -> dict[str, Any]:
+        path = f"/api/v1/backup-policies/{policy_id}/runs"
+        kwargs: dict[str, Any] = {}
+        if json is not UNSET:
+            kwargs["json"] = json
+        response = self.client.post(path, **kwargs)
         assert response.status_code == 201
         return response.json()
 
@@ -653,6 +834,18 @@ class MatrixContext:
             lambda: stub,
         )
         return stub
+
+    def fail_job(self, agent: AgentFixture, job_id: str, *, error_message: str) -> dict[str, Any]:
+        response = self.client.post(
+            f"/api/v1/agents/jobs/{job_id}/fail",
+            json={
+                "agent_id": str(agent.id),
+                "agent_token": agent.token,
+                "error_message": error_message,
+            },
+        )
+        assert response.status_code == 200
+        return response.json()
 
 
 def _iter_application_routes() -> set[tuple[str, str]]:
@@ -3283,6 +3476,634 @@ def _deployment_action_specs() -> list[EndpointSpec]:
     ]
 
 
+def _backup_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/backup-policies",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/backup-policies", params={"limit": 50}),
+                    _assert_backup_policy_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "single_policy",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request("/api/v1/backup-policies", params={"limit": 50}),
+                    )[2],
+                    _assert_backup_policy_list(min_length=1),
+                ),
+                EndpointCase(
+                    "filter_disabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        ctx.client.patch(
+                            f"/api/v1/backup-policies/{policy['id']}",
+                            json={"enabled": False},
+                        ),
+                        _request("/api/v1/backup-policies", params={"enabled": "false", "limit": 50}),
+                    )[3],
+                    _assert_backup_policy_list(min_length=1, expected_enabled=False),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/backup-policies", params={"deployment_id": "not-a-uuid"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/backup-policies", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/backup-policies",
+            cases=[
+                EndpointCase(
+                    "minimal_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        _request(
+                            "/api/v1/backup-policies",
+                            json={
+                                "deployment_id": str(agent_deployment[1].id),
+                                "name": ctx.unique("backup-policy"),
+                                "target_type": "local_agent_filesystem",
+                                "scopes": ["deployment_metadata"],
+                            },
+                        ),
+                    )[1],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "explicit_default_target_config",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        _request(
+                            "/api/v1/backup-policies",
+                            json={
+                                "deployment_id": str(agent_deployment[1].id),
+                                "name": ctx.unique("backup-policy"),
+                                "target_type": "local_agent_filesystem",
+                                "scopes": [
+                                    "deployment_metadata",
+                                    "deployment_compose_directory",
+                                ],
+                                "target_config": {"backup_root": "default"},
+                            },
+                        ),
+                    )[1],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "named_volumes_scope",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        _request(
+                            "/api/v1/backup-policies",
+                            json={
+                                "deployment_id": str(agent_deployment[1].id),
+                                "name": ctx.unique("backup-policy"),
+                                "target_type": "local_agent_filesystem",
+                                "scopes": [
+                                    "deployment_metadata",
+                                    "deployment_named_volumes",
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/backup-policies",
+                        json={
+                            "deployment_id": "not-a-uuid",
+                            "name": ctx.unique("backup-policy"),
+                            "target_type": "local_agent_filesystem",
+                            "scopes": ["deployment_metadata"],
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_target_config",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        _request(
+                            "/api/v1/backup-policies",
+                            json={
+                                "deployment_id": str(agent_deployment[1].id),
+                                "name": ctx.unique("backup-policy"),
+                                "target_type": "local_agent_filesystem",
+                                "scopes": ["deployment_metadata"],
+                                "target_config": {"path": "/etc"},
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/backup-policies/{policy_id}",
+            cases=[
+                EndpointCase(
+                    "detail_enabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}"),
+                    )[2],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "detail_disabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        ctx.client.patch(f"/api/v1/backup-policies/{policy['id']}", json={"enabled": False}),
+                        _request(f"/api/v1/backup-policies/{policy['id']}"),
+                    )[3],
+                    _assert_backup_policy(False),
+                ),
+                EndpointCase(
+                    "detail_with_default_target_config",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(
+                            deployment_id=agent_deployment[1].id,
+                            target_config={"backup_root": "default"},
+                        ),
+                        _request(f"/api/v1/backup-policies/{policy['id']}"),
+                    )[2],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "invalid_policy_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/backup-policies/{policy_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="PATCH",
+            path_template="/api/v1/backup-policies/{policy_id}",
+            cases=[
+                EndpointCase(
+                    "disable_policy",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}", json={"enabled": False}),
+                    )[2],
+                    _assert_backup_policy(False),
+                ),
+                EndpointCase(
+                    "re_enable_policy",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        ctx.client.patch(f"/api/v1/backup-policies/{policy['id']}", json={"enabled": False}),
+                        _request(f"/api/v1/backup-policies/{policy['id']}", json={"enabled": True}),
+                    )[3],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "idempotent_enable",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}", json={"enabled": True}),
+                    )[2],
+                    _assert_backup_policy(True),
+                ),
+                EndpointCase(
+                    "invalid_policy_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        _invalid_uuid_path("/api/v1/backup-policies/{policy_id}"),
+                        json={"enabled": False},
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_extra_field",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(
+                            f"/api/v1/backup-policies/{policy['id']}",
+                            json={"enabled": False, "path": "/etc"},
+                        ),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/backup-policies/{policy_id}/runs",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}/runs"),
+                    )[2],
+                    _assert_backup_run_job_response(),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}/runs", json={}),
+                    )[2],
+                    _assert_backup_run_job_response(),
+                ),
+                EndpointCase(
+                    "null_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}/runs", json=None),
+                    )[2],
+                    _assert_backup_run_job_response(),
+                ),
+                EndpointCase(
+                    "invalid_policy_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/backup-policies/{policy_id}/runs")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        _request(f"/api/v1/backup-policies/{policy['id']}/runs", json={"path": "/etc"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/backup-runs",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/backup-runs", params={"limit": 50}),
+                    _assert_backup_run_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "filter_by_policy_id",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(
+                            "/api/v1/backup-runs",
+                            params={"policy_id": policy["id"], "status": "queued", "limit": 50},
+                        ),
+                    )[3],
+                    _assert_backup_run_list(min_length=1, expected_status="queued"),
+                ),
+                EndpointCase(
+                    "filter_by_deployment_id",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(
+                            "/api/v1/backup-runs",
+                            params={"deployment_id": str(agent_deployment[1].id), "limit": 50},
+                        ),
+                    )[3],
+                    _assert_backup_run_list(min_length=1),
+                ),
+                EndpointCase(
+                    "invalid_policy_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/backup-runs", params={"policy_id": "not-a-uuid"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_status_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/backup-runs", params={"status": "archiving"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/backup-runs/{run_id}",
+            cases=[
+                EndpointCase(
+                    "detail_queued",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}"),
+                    )[3],
+                    _assert_backup_run("queued"),
+                ),
+                EndpointCase(
+                    "detail_running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}"),
+                    )[5],
+                    _assert_backup_run("running"),
+                ),
+                EndpointCase(
+                    "detail_failed",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.fail_job(
+                            agent_deployment[0],
+                            run["job"]["id"],
+                            error_message="backup failed",
+                        ),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}"),
+                    )[6],
+                    _assert_backup_run("failed"),
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/backup-runs/{run_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(
+                            f"/api/v1/backup-runs/{run['backup_run']['id']}",
+                            params={"unexpected": "1"},
+                        ),
+                    )[3],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/backup-runs/{run_id}/events",
+            cases=[
+                EndpointCase(
+                    "queued_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/events"),
+                    )[3],
+                    _assert_backup_event_list(2, expected_last_event_type="job_created"),
+                ),
+                EndpointCase(
+                    "running_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/events"),
+                    )[5],
+                    _assert_backup_event_list(3, expected_last_event_type="status_changed"),
+                ),
+                EndpointCase(
+                    "failed_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.fail_job(
+                            agent_deployment[0],
+                            run["job"]["id"],
+                            error_message="backup failed",
+                        ),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/events"),
+                    )[6],
+                    _assert_backup_event_list(5, expected_last_event_type="status_changed"),
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/backup-runs/{run_id}/events")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        _request(
+                            f"/api/v1/backup-runs/{run['backup_run']['id']}/events",
+                            params={"unexpected": "1"},
+                        ),
+                    )[3],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
 def _gateway_specs() -> list[EndpointSpec]:
     return [
         EndpointSpec(
@@ -4245,6 +5066,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_node_specs(),
     *_deployment_specs(),
     *_deployment_action_specs(),
+    *_backup_specs(),
     *_gateway_specs(),
     *_runtime_specs(),
 ]

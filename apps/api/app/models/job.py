@@ -50,6 +50,7 @@ class Job(Base):
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     agent = relationship("Agent", back_populates="jobs")
+    backup_run = relationship("BackupRun", back_populates="job", uselist=False)
     deployment = relationship("Deployment", back_populates="jobs")
     node = relationship("Node", back_populates="jobs")
     logs = relationship(

@@ -1,5 +1,6 @@
 from fastapi import HTTPException, status
 
+from app.services.backup_exceptions import BackupConflictError, BackupNotFoundError, BackupValidationError
 from app.services.agents import AgentAuthenticationError, AgentNotFoundError
 from app.services.app_template_exceptions import AppTemplateNotFoundError, AppTemplateValidationError
 from app.services.deployment_exceptions import (
@@ -30,6 +31,7 @@ def raise_job_api_error(exc: Exception) -> None:
             DeploymentNotFoundError,
             AppTemplateNotFoundError,
             GatewayRouteNotFoundError,
+            BackupNotFoundError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -39,7 +41,7 @@ def raise_job_api_error(exc: Exception) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     if isinstance(exc, GatewayUnavailableError):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    if isinstance(exc, (JobConflictError, DeploymentConflictError, GatewayRouteConflictError)):
+    if isinstance(exc, (JobConflictError, DeploymentConflictError, GatewayRouteConflictError, BackupConflictError)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if isinstance(
         exc,
@@ -48,6 +50,7 @@ def raise_job_api_error(exc: Exception) -> None:
             DeploymentValidationError,
             AppTemplateValidationError,
             GatewayRouteValidationError,
+            BackupValidationError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

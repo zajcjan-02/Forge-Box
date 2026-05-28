@@ -13,6 +13,7 @@ from app.models.job_log import JobLog
 from app.templates.registry import get_app_template
 from app.services.agents import AgentNotFoundError, authenticate_agent
 from app.services.job_constants import (
+    BACKUP_JOB_TYPES,
     DEFAULT_JOBS_LIMIT,
     JOB_STATUS_CANCELLED,
     JOB_STATUS_DISPATCHED,
@@ -216,6 +217,10 @@ def cancel_job(db: Session, job_id: UUID) -> Job:
     job.updated_at = now
     _create_log_entry(db, job_id=job.id, level="info", message="Job cancelled", created_at=now)
     db.commit()
+    if job.type in BACKUP_JOB_TYPES:
+        from app.services.backups import sync_backup_job_cancelled
+
+        sync_backup_job_cancelled(db, _get_job_or_raise(db, job.id))
     return _get_job_or_raise(db, job.id)
 
 
@@ -267,6 +272,10 @@ def mark_job_started(
     job.updated_at = now
     _create_log_entry(db, job_id=job.id, level="info", message="Job started", created_at=now)
     db.commit()
+    if job.type in BACKUP_JOB_TYPES:
+        from app.services.backups import sync_backup_job_started
+
+        sync_backup_job_started(db, _get_job_or_raise(db, job.id))
     return _get_job_or_raise(db, job.id)
 
 
@@ -321,6 +330,16 @@ def complete_job(
             succeeded=True,
             result=sanitized_result,
         )
+        completed_job = _get_job_or_raise(db, completed_job.id)
+    if completed_job.type in BACKUP_JOB_TYPES:
+        from app.services.backups import sync_backup_job_terminal_state
+
+        sync_backup_job_terminal_state(
+            db,
+            completed_job,
+            succeeded=True,
+            result=sanitized_result,
+        )
         return _get_job_or_raise(db, completed_job.id)
 
     return completed_job
@@ -357,6 +376,16 @@ def fail_job(
             succeeded=False,
             error_message=sanitized_error,
         )
+        failed_job = _get_job_or_raise(db, failed_job.id)
+    if failed_job.type in BACKUP_JOB_TYPES:
+        from app.services.backups import sync_backup_job_terminal_state
+
+        sync_backup_job_terminal_state(
+            db,
+            failed_job,
+            succeeded=False,
+            error_message=sanitized_error,
+        )
         return _get_job_or_raise(db, failed_job.id)
 
     return failed_job
@@ -375,7 +404,7 @@ def reject_job(
         raise JobConflictError("Job cannot be rejected from its current status.")
 
     sanitized_reason = sanitize_job_text(reason)
-    return _complete_terminal_job(
+    rejected_job = _complete_terminal_job(
         db,
         job=job,
         status=JOB_STATUS_REJECTED,
@@ -384,6 +413,12 @@ def reject_job(
         error_message=sanitized_reason,
         result=job.result_json,
     )
+    if rejected_job.type in BACKUP_JOB_TYPES:
+        from app.services.backups import sync_backup_job_rejected
+
+        sync_backup_job_rejected(db, rejected_job, sanitized_reason)
+        return _get_job_or_raise(db, rejected_job.id)
+    return rejected_job
 
 
 def _resolve_linked_deployment_id(
@@ -396,7 +431,9 @@ def _resolve_linked_deployment_id(
 ) -> UUID | None:
     payload_deployment_id = None
     requires_linked_deployment = job_type in (
-        {JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE} | RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES
+        {JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE}
+        | RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES
+        | BACKUP_JOB_TYPES
     )
 
     if requires_linked_deployment:
@@ -432,6 +469,8 @@ def _resolve_linked_deployment_id(
         _validate_template_deploy_job_matches_deployment(payload=payload, deployment=deployment)
     elif job_type in RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES:
         _validate_lifecycle_job_matches_deployment(payload=payload, deployment=deployment)
+    elif job_type in BACKUP_JOB_TYPES:
+        _validate_backup_job_matches_deployment(payload=payload, deployment=deployment)
     return linked_deployment_id
 
 
@@ -468,3 +507,13 @@ def _validate_lifecycle_job_matches_deployment(
     metadata_template_id = deployment.metadata_json.get("template_id") if isinstance(deployment.metadata_json, dict) else None
     if template_id is not None and metadata_template_id is not None and str(template_id).strip() != str(metadata_template_id):
         raise JobValidationError("template_id must match the linked deployment.")
+
+
+def _validate_backup_job_matches_deployment(
+    *,
+    payload: dict[str, Any],
+    deployment: Deployment,
+) -> None:
+    deployment_name = str(payload.get("deployment_name", "")).strip()
+    if deployment_name and deployment_name != deployment.name:
+        raise JobValidationError("deployment_name must match the linked deployment.")

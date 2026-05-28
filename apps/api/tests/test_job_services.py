@@ -186,6 +186,81 @@ def test_create_job_accepts_safe_lifecycle_payload_for_existing_deployment(
     }
 
 
+def test_create_job_accepts_safe_backup_payload_for_existing_deployment(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+
+    job = create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="backup.deployment.create",
+        payload={
+            "deployment_id": str(deployment.id),
+            "deployment_name": "whoami-demo",
+            "target_type": "local_agent_filesystem",
+            "scopes": [
+                "deployment_metadata",
+                "deployment_compose_directory",
+            ],
+            "artifact_name": "whoami-demo-backup.tar",
+        },
+    )
+
+    assert job.type == "backup.deployment.create"
+    assert job.deployment_id == deployment.id
+    assert job.payload_json == {
+        "deployment_id": str(deployment.id),
+        "deployment_name": "whoami-demo",
+        "target_type": "local_agent_filesystem",
+        "scopes": [
+            "deployment_metadata",
+            "deployment_compose_directory",
+        ],
+        "artifact_name": "whoami-demo-backup.tar",
+    }
+
+
+def test_create_job_accepts_stage11b_minimal_backup_run_payload_for_existing_deployment(
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="whoami-demo",
+    )
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+
+    job = create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="backup.deployment.create",
+        payload={
+            "backup_run_id": str(backup_run_id),
+            "policy_id": str(policy_id),
+            "deployment_id": str(deployment.id),
+        },
+        deployment_id=deployment.id,
+    )
+
+    assert job.type == "backup.deployment.create"
+    assert job.deployment_id == deployment.id
+    assert job.payload_json == {
+        "backup_run_id": str(backup_run_id),
+        "policy_id": str(policy_id),
+        "deployment_id": str(deployment.id),
+    }
+
+
 @pytest.mark.parametrize(
     ("job_type", "payload", "expected_fragment"),
     [
@@ -202,6 +277,40 @@ def test_create_job_accepts_safe_lifecycle_payload_for_existing_deployment(
         ("runtime.compose.start_deployment", {"command": "docker compose down"}, "command"),
         ("runtime.compose.start_deployment", {"deployment_id": str(uuid4())}, "deployment_name"),
         ("runtime.compose.start_deployment", {"deployment_id": "not-a-uuid", "deployment_name": "forgebox-smoke-app"}, "valid UUID"),
+        (
+            "backup.deployment.create",
+            {
+                "deployment_id": str(uuid4()),
+                "deployment_name": "whoami-demo",
+                "target_type": "s3",
+                "scopes": ["deployment_metadata"],
+                "artifact_name": "whoami-demo-backup.tar",
+            },
+            "reserved",
+        ),
+        (
+            "backup.deployment.create",
+            {
+                "deployment_id": str(uuid4()),
+                "deployment_name": "whoami-demo",
+                "target_type": "local_agent_filesystem",
+                "scopes": ["deployment_metadata"],
+                "artifact_name": "whoami-demo-backup.tar",
+                "host_path": "/etc",
+            },
+            "host_path",
+        ),
+        (
+            "backup.deployment.create",
+            {
+                "deployment_id": str(uuid4()),
+                "deployment_name": "whoami-demo",
+                "target_type": "local_agent_filesystem",
+                "scopes": ["system_backup"],
+                "artifact_name": "whoami-demo-backup.tar",
+            },
+            "system_backup",
+        ),
     ],
 )
 def test_create_job_rejects_stage5a_runtime_payloads_and_unknown_runtime_types(

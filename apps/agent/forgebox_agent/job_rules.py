@@ -1,5 +1,14 @@
 from typing import Any
 
+from pydantic import ValidationError
+
+from forgebox_agent.backup import (
+    BACKUP_JOB_TYPES,
+    BackupRequest,
+    BackupVerifyRequest,
+    JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
+    JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
+)
 from forgebox_agent.templates import get_template, validate_template_deployment_name
 
 JOB_TYPE_AGENT_PING = "agent.ping"
@@ -42,9 +51,14 @@ RUNTIME_JOB_TYPES = {
 }
 
 SUPPORTED_JOB_TYPES = AGENT_JOB_TYPES | RUNTIME_JOB_TYPES
+SUPPORTED_JOB_TYPES = SUPPORTED_JOB_TYPES | BACKUP_JOB_TYPES
 
 
 def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
+    if job_type in BACKUP_JOB_TYPES:
+        validate_backup_job_payload(job_type, payload)
+        return
+
     if job_type in AGENT_JOB_TYPES and payload:
         raise ValueError(f"{job_type} does not accept payload fields.")
 
@@ -63,6 +77,20 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
 
     if job_type in RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES:
         validate_deployment_lifecycle_payload(job_type, payload)
+
+
+def validate_backup_job_payload(job_type: str, payload: dict[str, Any]) -> None:
+    try:
+        if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+            BackupRequest.model_validate(payload)
+            return
+        if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+            BackupVerifyRequest.model_validate(payload)
+            return
+    except ValidationError as exc:
+        raise ValueError(exc.errors()[0]["msg"]) from exc
+
+    raise ValueError("Unsupported backup job type.")
 
 
 def validate_template_deploy_payload(payload: dict[str, Any]) -> None:

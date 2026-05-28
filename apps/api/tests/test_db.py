@@ -78,3 +78,39 @@ def test_stage10b_gateway_route_table_exists_after_migration(configured_database
         "upstream_url",
         "status",
     } <= gateway_route_columns
+
+
+def test_stage11b_backup_tables_exist_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    backup_policy_columns = {column["name"] for column in inspector.get_columns("backup_policies")}
+    backup_run_columns = {column["name"] for column in inspector.get_columns("backup_runs")}
+    backup_event_columns = {column["name"] for column in inspector.get_columns("backup_events")}
+
+    assert inspector.has_table("backup_policies") is True
+    assert inspector.has_table("backup_runs") is True
+    assert inspector.has_table("backup_events") is True
+    assert {
+        "deployment_id",
+        "agent_id",
+        "node_id",
+        "name",
+        "target_type",
+        "target_config_json",
+        "scopes_json",
+        "enabled",
+    } <= backup_policy_columns
+    assert {
+        "policy_id",
+        "deployment_id",
+        "agent_id",
+        "node_id",
+        "job_id",
+        "status",
+        "artifact_name",
+    } <= backup_run_columns
+    assert {
+        "backup_run_id",
+        "level",
+        "event_type",
+        "message",
+    } <= backup_event_columns

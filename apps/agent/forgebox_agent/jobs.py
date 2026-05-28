@@ -5,9 +5,19 @@ from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+from forgebox_agent.backup import (
+    BackupExecutor,
+    BackupRequest,
+    BackupResult,
+    BackupVerifyRequest,
+    BackupVerifyResult,
+    FakeBackupExecutor,
+)
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.job_rules import (
     AGENT_JOB_TYPES,
+    JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
+    JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
@@ -82,12 +92,14 @@ class AgentJobRunner:
         disk_path: str,
         metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
         runtime_adapter: RuntimeAdapter | None = None,
+        backup_executor: BackupExecutor | None = None,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self.client = client
         self.disk_path = disk_path
         self.metrics_getter = metrics_getter
         self.runtime_adapter = runtime_adapter or FakeRuntimeAdapter()
+        self.backup_executor = backup_executor or FakeBackupExecutor()
         self.logger = logger
 
     def poll_and_process(self, identity: AgentIdentity) -> AgentJob | None:
@@ -131,6 +143,32 @@ class AgentJobRunner:
             return {"message": "metrics submitted"}
         if job.type == JOB_TYPE_AGENT_SELF_CHECK:
             return self._run_self_check(identity)
+        if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+            request = BackupRequest.model_validate(job.payload)
+            self.client.append_job_log(
+                identity,
+                job.id,
+                "info",
+                f"Validating backup request for deployment {request.deployment_name}",
+            )
+            return self._execute_backup_action(
+                identity,
+                job,
+                self.backup_executor.create_deployment_backup(request),
+            )
+        if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+            request = BackupVerifyRequest.model_validate(job.payload)
+            self.client.append_job_log(
+                identity,
+                job.id,
+                "info",
+                f"Validating backup verification request for {request.artifact_name}",
+            )
+            return self._execute_backup_action(
+                identity,
+                job,
+                self.backup_executor.verify_backup_artifact(request),
+            )
         if job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT:
             capabilities = self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
             self.client.append_job_log(
@@ -219,6 +257,20 @@ class AgentJobRunner:
         identity: AgentIdentity,
         job: AgentJob,
         result: RuntimeActionResult,
+    ) -> dict[str, Any]:
+        for message in result.log_messages:
+            self.client.append_job_log(identity, job.id, "info", sanitize_text(message))
+        if not result.success:
+            raise RuntimeJobExecutionError(sanitize_text(result.message))
+        return sanitize_json_mapping(
+            result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True)
+        )
+
+    def _execute_backup_action(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        result: BackupResult | BackupVerifyResult,
     ) -> dict[str, Any]:
         for message in result.log_messages:
             self.client.append_job_log(identity, job.id, "info", sanitize_text(message))

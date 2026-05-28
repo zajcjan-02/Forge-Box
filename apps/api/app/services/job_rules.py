@@ -1,11 +1,17 @@
 from typing import Any
 
+from pydantic import ValidationError
+
+from app.schemas.backup import BackupCreateRequest, BackupCreateRunJobPayload, BackupVerifyRequest
 from app.core.security import sanitize_text
 from app.templates.rules import validate_template_deployment_name
 from app.services.job_constants import (
     ALLOWED_JOB_LOG_LEVELS,
     ALLOWED_JOB_TYPES,
+    BACKUP_JOB_TYPES,
     BLOCKED_RUNTIME_PAYLOAD_KEYS,
+    JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
+    JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
     MAX_JOB_LOG_MESSAGE_LENGTH,
     MAX_JOBS_LIMIT,
@@ -58,6 +64,10 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
     if not isinstance(payload, dict):
         raise JobValidationError("Job payload must be a JSON object.")
 
+    if job_type in BACKUP_JOB_TYPES:
+        validate_backup_job_payload(job_type, payload)
+        return
+
     if job_type in RUNTIME_JOB_TYPES:
         validate_runtime_job_payload(job_type, payload)
         return
@@ -69,6 +79,28 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
 def validate_job_log_level(level: str) -> None:
     if level not in ALLOWED_JOB_LOG_LEVELS:
         raise JobValidationError("Unsupported job log level.")
+
+
+def validate_backup_job_payload(job_type: str, payload: dict[str, Any]) -> None:
+    if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+        try:
+            BackupCreateRequest.model_validate(payload)
+            return
+        except ValidationError as create_exc:
+            try:
+                BackupCreateRunJobPayload.model_validate(payload)
+                return
+            except ValidationError:
+                raise JobValidationError(create_exc.errors()[0]["msg"]) from create_exc
+
+    if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+        try:
+            BackupVerifyRequest.model_validate(payload)
+            return
+        except ValidationError as exc:
+            raise JobValidationError(exc.errors()[0]["msg"]) from exc
+
+    raise JobValidationError("Unsupported backup job type.")
 
 
 def _validate_template_deploy_payload(payload: dict[str, Any]) -> None:

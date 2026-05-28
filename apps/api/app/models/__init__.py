@@ -2,6 +2,9 @@
 
 from app.models.agent import Agent
 from app.models.agent_join_token import AgentJoinToken
+from app.models.backup_event import BackupEvent
+from app.models.backup_policy import BackupPolicy
+from app.models.backup_run import BackupRun
 from app.models.deployment import Deployment
 from app.models.deployment_event import DeploymentEvent
 from app.models.gateway_route import GatewayRoute
@@ -15,6 +18,9 @@ from app.models.system_setting import SystemSetting
 __all__ = [
     "Agent",
     "AgentJoinToken",
+    "BackupEvent",
+    "BackupPolicy",
+    "BackupRun",
     "Deployment",
     "DeploymentEvent",
     "GatewayRoute",

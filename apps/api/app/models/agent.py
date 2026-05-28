@@ -36,6 +36,8 @@ class Agent(Base):
     )
 
     node = relationship("Node", back_populates="agents")
+    backup_policies = relationship("BackupPolicy", back_populates="agent", cascade="all, delete-orphan")
+    backup_runs = relationship("BackupRun", back_populates="agent", cascade="all, delete-orphan")
     deployments = relationship("Deployment", back_populates="agent", cascade="all, delete-orphan")
     gateway_routes = relationship("GatewayRoute", back_populates="agent", cascade="all, delete-orphan")
     jobs = relationship("Job", back_populates="agent", cascade="all, delete-orphan")

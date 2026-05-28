@@ -44,6 +44,16 @@ class Deployment(Base):
 
     agent = relationship("Agent", back_populates="deployments")
     node = relationship("Node", back_populates="deployments")
+    backup_policies = relationship(
+        "BackupPolicy",
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+    )
+    backup_runs = relationship(
+        "BackupRun",
+        back_populates="deployment",
+        cascade="all, delete-orphan",
+    )
     events = relationship(
         "DeploymentEvent",
         back_populates="deployment",
