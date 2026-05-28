@@ -7,10 +7,13 @@ from pydantic import BaseModel, Field
 
 from forgebox_agent.backup import (
     BackupExecutor,
-    BackupRequest,
+    BackupArtifactResult,
+    BackupCreateRunJobPayload,
+    BackupExecutionContext,
     BackupResult,
     BackupVerifyRequest,
     BackupVerifyResult,
+    DeploymentBackupExecutor,
     FakeBackupExecutor,
 )
 from forgebox_agent.identity import AgentIdentity
@@ -74,6 +77,26 @@ class AgentJobClient(Protocol):
         job_id: str,
         error_message: str,
     ) -> dict[str, Any]: ...
+    def get_backup_run_context(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+    ) -> BackupExecutionContext: ...
+    def complete_backup_run(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+        result: BackupArtifactResult,
+    ) -> dict[str, Any]: ...
+    def fail_backup_run(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, Any]: ...
     def reject_job(
         self,
         identity: AgentIdentity,
@@ -93,6 +116,7 @@ class AgentJobRunner:
         metrics_getter: Callable[[str], MetricSnapshot] = collect_metrics,
         runtime_adapter: RuntimeAdapter | None = None,
         backup_executor: BackupExecutor | None = None,
+        deployment_backup_executor: DeploymentBackupExecutor | None = None,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self.client = client
@@ -100,6 +124,7 @@ class AgentJobRunner:
         self.metrics_getter = metrics_getter
         self.runtime_adapter = runtime_adapter or FakeRuntimeAdapter()
         self.backup_executor = backup_executor or FakeBackupExecutor()
+        self.deployment_backup_executor = deployment_backup_executor
         self.logger = logger
 
     def poll_and_process(self, identity: AgentIdentity) -> AgentJob | None:
@@ -120,14 +145,36 @@ class AgentJobRunner:
             self.client.reject_job(identity, job.id, safe_reason)
             return job
 
+        backup_run_job = None
+        if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+            backup_run_job = BackupCreateRunJobPayload.model_validate(job.payload)
+
         self.client.start_job(identity, job.id)
         self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
 
         try:
+            if backup_run_job is not None:
+                result = self._execute_backup_run_job(identity, job, backup_run_job)
+                self.client.complete_backup_run(
+                    identity,
+                    str(backup_run_job.backup_run_id),
+                    job.id,
+                    result,
+                )
+                return job
+
             result = self._execute_job(identity, job)
         except Exception as exc:
             safe_error = sanitize_text(str(exc))
-            self.client.fail_job(identity, job.id, safe_error)
+            if backup_run_job is not None:
+                self.client.fail_backup_run(
+                    identity,
+                    str(backup_run_job.backup_run_id),
+                    job.id,
+                    safe_error,
+                )
+            else:
+                self.client.fail_job(identity, job.id, safe_error)
             self.logger.warning("Job %s failed: %s", job.id, safe_error)
             return job
 
@@ -144,18 +191,7 @@ class AgentJobRunner:
         if job.type == JOB_TYPE_AGENT_SELF_CHECK:
             return self._run_self_check(identity)
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
-            request = BackupRequest.model_validate(job.payload)
-            self.client.append_job_log(
-                identity,
-                job.id,
-                "info",
-                f"Validating backup request for deployment {request.deployment_name}",
-            )
-            return self._execute_backup_action(
-                identity,
-                job,
-                self.backup_executor.create_deployment_backup(request),
-            )
+            raise ValueError("backup.deployment.create must use the Stage 11C backup run flow.")
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
             request = BackupVerifyRequest.model_validate(job.payload)
             self.client.append_job_log(
@@ -279,6 +315,50 @@ class AgentJobRunner:
         return sanitize_json_mapping(
             result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True)
         )
+
+    def _execute_backup_run_job(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        payload: BackupCreateRunJobPayload,
+    ) -> BackupArtifactResult:
+        if self.deployment_backup_executor is None:
+            raise RuntimeJobExecutionError("Backup execution is not configured on this agent.")
+
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Requesting backup context for run {payload.backup_run_id}",
+        )
+        context = self.client.get_backup_run_context(identity, str(payload.backup_run_id), job.id)
+        self._validate_backup_context_against_job(payload, job, context)
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Creating backup artifact {context.artifact_name} for deployment {context.deployment_name}",
+        )
+
+        result = self.deployment_backup_executor.create_deployment_backup(context)
+        for message in result.log_messages:
+            self.client.append_job_log(identity, job.id, "info", sanitize_text(message))
+        return result
+
+    @staticmethod
+    def _validate_backup_context_against_job(
+        payload: BackupCreateRunJobPayload,
+        job: AgentJob,
+        context: BackupExecutionContext,
+    ) -> None:
+        if str(context.job_id) != job.id:
+            raise RuntimeJobExecutionError("Backup context job_id does not match the active job.")
+        if context.backup_run_id != payload.backup_run_id:
+            raise RuntimeJobExecutionError("Backup context backup_run_id does not match the active job.")
+        if context.policy_id != payload.policy_id:
+            raise RuntimeJobExecutionError("Backup context policy_id does not match the active job.")
+        if context.deployment_id != payload.deployment_id:
+            raise RuntimeJobExecutionError("Backup context deployment_id does not match the active job.")
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

@@ -1,21 +1,24 @@
 from datetime import UTC, datetime
+import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from forgebox_agent.backup import (
-    BackupRequest,
-    BackupVerifyRequest,
-    FakeBackupExecutor,
-    is_safe_relative_name,
+    BackupArtifactResult,
+    BackupCreateRunJobPayload,
+    BackupExecutionContext,
+    LocalBackupExecutor,
     safe_join_under_root,
     validate_backup_artifact_name,
     validate_no_path_traversal,
 )
+from forgebox_agent.backup.local import BackupCommandResult, run_backup_command
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob, AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot
@@ -49,15 +52,48 @@ def _metrics() -> MetricSnapshot:
     )
 
 
-def test_backup_request_schema_rejects_forbidden_scope() -> None:
-    with pytest.raises(ValidationError, match="system_backup"):
-        BackupRequest.model_validate(
+def _backup_context(
+    *,
+    deployment_name: str = "whoami-demo",
+    compose_directory: str | None = None,
+    scopes: list[str] | None = None,
+    named_volumes: list[dict[str, str]] | None = None,
+) -> BackupExecutionContext:
+    backup_run_id = uuid4()
+    return BackupExecutionContext.model_validate(
+        {
+            "backup_run_id": str(backup_run_id),
+            "policy_id": str(uuid4()),
+            "job_id": str(uuid4()),
+            "deployment_id": str(uuid4()),
+            "deployment_name": deployment_name,
+            "target_type": "local_agent_filesystem",
+            "scopes": scopes
+            or [
+                "deployment_metadata",
+                "deployment_compose_directory",
+            ],
+            "artifact_name": f"{deployment_name}-{backup_run_id}.tar.gz",
+            "deployment_metadata": {
+                "template_id": "whoami",
+                "template_name": "Whoami",
+            },
+            "runtime": "docker_compose",
+            "runtime_deployment_id": deployment_name,
+            "compose_directory": compose_directory,
+            "named_volumes": named_volumes or [],
+        }
+    )
+
+
+def test_backup_create_run_payload_rejects_unsafe_fields() -> None:
+    with pytest.raises(ValidationError, match="host_path"):
+        BackupCreateRunJobPayload.model_validate(
             {
-                "deployment_id": "deployment-1",
-                "deployment_name": "whoami-demo",
-                "target_type": "local_agent_filesystem",
-                "scopes": ["system_backup"],
-                "artifact_name": "whoami-demo-backup.tar",
+                "backup_run_id": str(uuid4()),
+                "policy_id": str(uuid4()),
+                "deployment_id": str(uuid4()),
+                "host_path": "/etc",
             }
         )
 
@@ -67,13 +103,13 @@ def test_backup_safety_helpers_reject_path_traversal_and_preserve_root() -> None
 
     try:
         root = test_dir / "backups"
+        backup_run_id = uuid4()
+        artifact_name = f"whoami-demo-{backup_run_id}.tar.gz"
 
-        assert is_safe_relative_name("whoami-demo-backup.tar") is True
-        assert validate_backup_artifact_name("whoami-demo-backup.tar") == "whoami-demo-backup.tar"
+        assert validate_backup_artifact_name(artifact_name) == artifact_name
 
-        resolved = safe_join_under_root(root, "whoami-demo", "whoami-demo-backup.tar")
-        expected = root.resolve(strict=False) / "whoami-demo" / "whoami-demo-backup.tar"
-
+        resolved = safe_join_under_root(root, "whoami-demo", str(backup_run_id), artifact_name)
+        expected = root.resolve(strict=False) / "whoami-demo" / str(backup_run_id) / artifact_name
         assert resolved == expected
 
         with pytest.raises(ValueError, match="Path traversal"):
@@ -85,121 +121,209 @@ def test_backup_safety_helpers_reject_path_traversal_and_preserve_root() -> None
         shutil.rmtree(test_dir, ignore_errors=True)
 
 
-def test_fake_backup_executor_is_deterministic_and_does_not_create_files(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _raise_if_called(*args, **kwargs):
-        raise AssertionError("subprocess should not be called in the Stage 11A fake backup executor")
-
-    monkeypatch.setattr(subprocess, "run", _raise_if_called)
-    monkeypatch.setattr(subprocess, "Popen", _raise_if_called)
-    monkeypatch.setattr(subprocess, "check_call", _raise_if_called)
-    monkeypatch.setattr(subprocess, "check_output", _raise_if_called)
-
-    create_request = BackupRequest.model_validate(
-        {
-            "deployment_id": "deployment-1",
-            "deployment_name": "whoami-demo",
-            "target_type": "local_agent_filesystem",
-            "scopes": [
-                "deployment_metadata",
-                "deployment_named_volumes",
-            ],
-            "artifact_name": "whoami-demo-backup.tar",
-        }
-    )
-    verify_request = BackupVerifyRequest.model_validate(
-        {
-            "deployment_id": "deployment-1",
-            "deployment_name": "whoami-demo",
-            "target_type": "local_agent_filesystem",
-            "scopes": [
-                "deployment_metadata",
-                "deployment_named_volumes",
-            ],
-            "artifact_name": "whoami-demo-backup.tar",
-        }
-    )
-
-    test_dir = _make_test_dir("fake-backup")
+def test_local_backup_executor_creates_manifest_and_compose_archive() -> None:
+    test_dir = _make_test_dir("backup-archive")
 
     try:
-        before = list(test_dir.rglob("*"))
-        executor = FakeBackupExecutor()
-        create_result = executor.create_deployment_backup(create_request)
-        verify_result = executor.verify_backup_artifact(verify_request)
-        after = list(test_dir.rglob("*"))
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "whoami-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
 
-        assert before == []
-        assert after == []
-        assert create_result.model_dump(mode="json") == {
-            "success": True,
-            "message": "Backup request validated. Stage 11A does not copy data or create archives.",
-            "status": "pending",
-            "target_type": "local_agent_filesystem",
-            "scopes": [
-                "deployment_metadata",
-                "deployment_named_volumes",
-            ],
-            "artifact_name": "whoami-demo-backup.tar",
-            "details": {
-                "contract_only": True,
-                "archive_created": False,
-                "docker_accessed": False,
-                "deployment_id": "deployment-1",
-                "deployment_name": "whoami-demo",
-            },
-            "log_messages": [
-                "Validated backup request for whoami-demo.",
-                "Stage 11A fake executor did not create an archive.",
-            ],
-        }
-        assert verify_result.model_dump(mode="json") == {
-            "success": True,
-            "message": "Backup verification request validated. Stage 11A does not open backup artifacts.",
-            "status": "verifying",
-            "target_type": "local_agent_filesystem",
-            "scopes": [
-                "deployment_metadata",
-                "deployment_named_volumes",
-            ],
-            "artifact_name": "whoami-demo-backup.tar",
-            "verified": False,
-            "details": {
-                "contract_only": True,
-                "artifact_opened": False,
-                "docker_accessed": False,
-                "deployment_id": "deployment-1",
-                "deployment_name": "whoami-demo",
-            },
-            "log_messages": [
-                "Validated backup verification request for whoami-demo-backup.tar.",
-                "Stage 11A fake executor did not open the artifact.",
-            ],
-        }
+        context = _backup_context(compose_directory=str(compose_dir))
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+
+        result = executor.create_deployment_backup(context)
+
+        artifact_path = Path(result.artifact_path)
+        assert artifact_path.exists()
+        assert result.artifact_name == context.artifact_name
+        assert result.size_bytes > 0
+        assert len(result.checksum_sha256) == 64
+
+        with tarfile.open(artifact_path, mode="r:gz") as archive:
+            names = set(archive.getnames())
+            assert "manifest.json" in names
+            assert "deployment.json" in names
+            assert "compose/docker-compose.yml" in names
+
+            manifest = json.loads(archive.extractfile("manifest.json").read().decode("utf-8"))
+            deployment_payload = json.loads(archive.extractfile("deployment.json").read().decode("utf-8"))
+
+        assert manifest["scopes"] == [
+            "deployment_metadata",
+            "deployment_compose_directory",
+        ]
+        assert manifest["warnings"] == []
+        assert any(item["path"] == "compose" and item["status"] == "included" for item in manifest["files"])
+        assert deployment_payload["metadata"]["template_id"] == "whoami"
     finally:
         shutil.rmtree(test_dir, ignore_errors=True)
 
 
-def test_backup_create_job_completes_with_contract_only_result() -> None:
+def test_local_backup_executor_handles_missing_compose_directory_cleanly() -> None:
+    test_dir = _make_test_dir("missing-compose")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        context = _backup_context(
+            compose_directory=str(runtime_dir / "compose" / "missing-demo"),
+            deployment_name="missing-demo",
+        )
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+
+        result = executor.create_deployment_backup(context)
+
+        with tarfile.open(result.artifact_path, mode="r:gz") as archive:
+            manifest = json.loads(archive.extractfile("manifest.json").read().decode("utf-8"))
+            names = set(archive.getnames())
+
+        assert "compose/docker-compose.yml" not in names
+        assert any(item["path"] == "compose" and item["status"] == "skipped" for item in manifest["files"])
+        assert "Compose directory was recorded but is not present on disk." in manifest["warnings"]
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_backup_executor_rejects_compose_directory_outside_runtime_root() -> None:
+    test_dir = _make_test_dir("unsafe-compose")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        outside_dir = test_dir / "outside-compose"
+        outside_dir.mkdir(parents=True, exist_ok=True)
+        context = _backup_context(compose_directory=str(outside_dir))
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+
+        with pytest.raises(ValueError, match="escapes the configured agent runtime directory"):
+            executor.create_deployment_backup(context)
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_backup_executor_exports_named_volumes_with_explicit_args() -> None:
+    test_dir = _make_test_dir("named-volume")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "volume-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
+        observed: list[list[str]] = []
+
+        def command_runner(args: list[str], timeout_seconds: int) -> BackupCommandResult:
+            del timeout_seconds
+            observed.append(list(args))
+            backup_mount = next(arg for arg in args if arg.endswith(":/backup"))
+            backup_host_dir = Path(backup_mount.rsplit(":", 1)[0])
+            artifact_name = args[10].removeprefix("/backup/")
+            (backup_host_dir / artifact_name).write_bytes(b"volume-bytes")
+            return BackupCommandResult(
+                args=list(args),
+                return_code=0,
+                stdout="",
+                stderr="",
+            )
+
+        context = _backup_context(
+            deployment_name="volume-demo",
+            compose_directory=str(compose_dir),
+            scopes=[
+                "deployment_metadata",
+                "deployment_compose_directory",
+                "deployment_named_volumes",
+            ],
+            named_volumes=[{"name": "volume-demo-data"}],
+        )
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+            command_runner=command_runner,
+        )
+
+        result = executor.create_deployment_backup(context)
+
+        assert len(observed) == 1
+        assert observed[0][:5] == [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            "volume-demo-data:/data:ro",
+        ]
+        assert observed[0][5] == "-v"
+        assert observed[0][6].endswith(":/backup")
+        assert observed[0][7:] == [
+            "alpine:3.20",
+            "tar",
+            "-czf",
+            "/backup/volume-demo-data.tar.gz",
+            "-C",
+            "/data",
+            ".",
+        ]
+
+        with tarfile.open(result.artifact_path, mode="r:gz") as archive:
+            assert "volumes/volume-demo-data.tar.gz" in set(archive.getnames())
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_backup_execution_context_rejects_unsafe_named_volume_names() -> None:
+    with pytest.raises(ValidationError, match="Path traversal"):
+        _backup_context(named_volumes=[{"name": "../bad-volume"}])
+
+
+def test_run_backup_command_uses_shell_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed: dict[str, object] = {}
+
+    class CompletedProcess:
+        returncode = 0
+        stdout = "ok\n"
+        stderr = ""
+
+    def fake_run(*args, **kwargs):
+        observed["args"] = args
+        observed["kwargs"] = kwargs
+        return CompletedProcess()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = run_backup_command(["docker", "version"], timeout_seconds=5)
+
+    assert result.succeeded is True
+    assert observed["kwargs"]["shell"] is False
+    assert observed["kwargs"]["check"] is False
+    assert observed["kwargs"]["capture_output"] is True
+
+
+def test_backup_job_runner_completes_with_backup_context_and_artifact_metadata_only() -> None:
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+    job_id = str(uuid4())
+
     class StubClient:
         def __init__(self) -> None:
             self.logs: list[str] = []
-            self.completed: list[dict[str, object]] = []
+            self.completed_payloads: list[dict[str, object]] = []
 
         def poll_job(self, identity: AgentIdentity) -> AgentJob:
             return AgentJob(
-                id="job-1",
+                id=job_id,
                 type="backup.deployment.create",
                 payload={
-                    "deployment_id": "deployment-1",
-                    "deployment_name": "whoami-demo",
-                    "target_type": "local_agent_filesystem",
-                    "scopes": [
-                        "deployment_metadata",
-                        "deployment_named_volumes",
-                    ],
-                    "artifact_name": "whoami-demo-backup.tar",
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
                 },
             )
 
@@ -211,14 +335,47 @@ def test_backup_create_job_completes_with_contract_only_result() -> None:
             return {"message": message}
 
         def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
-            self.completed.append(result)
-            return {"status": "succeeded"}
+            raise AssertionError("generic complete_job should not be used for Stage 11C backups")
 
         def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
-            raise AssertionError("fail_job should not be called for contract-only backup validation")
+            raise AssertionError("generic fail_job should not be used for Stage 11C backups")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            assert backup_run_id_raw == str(backup_run_id)
+            assert job_id_raw == job_id
+            return BackupExecutionContext.model_validate(
+                {
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "job_id": job_id,
+                    "deployment_id": str(deployment_id),
+                    "deployment_name": "whoami-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": f"whoami-demo-{backup_run_id}.tar.gz",
+                    "deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def complete_backup_run(
+            self,
+            identity: AgentIdentity,
+            backup_run_id_raw: str,
+            job_id_raw: str,
+            result: BackupArtifactResult,
+        ):
+            assert backup_run_id_raw == str(backup_run_id)
+            assert job_id_raw == job_id
+            self.completed_payloads.append(
+                result.model_dump(mode="json", exclude={"log_messages", "status"})
+            )
+            return {"status": "succeeded"}
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be called")
 
         def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
-            raise AssertionError("reject_job should not be called for valid backup jobs")
+            raise AssertionError("reject_job should not be called")
 
         def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
             raise AssertionError("submit_metrics should not be called")
@@ -226,33 +383,122 @@ def test_backup_create_job_completes_with_contract_only_result() -> None:
         def get_system_info(self):
             return {"name": "ForgeBox API"}
 
+    class StubExecutor:
+        def create_deployment_backup(self, context: BackupExecutionContext) -> BackupArtifactResult:
+            assert context.deployment_name == "whoami-demo"
+            return BackupArtifactResult(
+                message="Backup archive created.",
+                artifact_name=context.artifact_name,
+                artifact_path=f"/var/lib/forgebox-agent/backups/whoami-demo/{backup_run_id}/{context.artifact_name}",
+                size_bytes=4096,
+                checksum_sha256="a" * 64,
+                log_messages=["Backup archive created."],
+            )
+
     client = StubClient()
     runner = AgentJobRunner(
         client=client,
         disk_path="/",
         metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=StubExecutor(),  # type: ignore[arg-type]
     )
 
     runner.poll_and_process(_identity())
 
-    assert "Validating backup request for deployment whoami-demo" in client.logs
-    assert client.completed == [
+    assert any("Requesting backup context for run" in message for message in client.logs)
+    assert client.completed_payloads == [
         {
-            "success": True,
-            "message": "Backup request validated. Stage 11A does not copy data or create archives.",
-            "status": "pending",
-            "target_type": "local_agent_filesystem",
-            "scopes": [
-                "deployment_metadata",
-                "deployment_named_volumes",
-            ],
-            "artifact_name": "whoami-demo-backup.tar",
-            "details": {
-                "contract_only": True,
-                "archive_created": False,
-                "docker_accessed": False,
-                "deployment_id": "deployment-1",
-                "deployment_name": "whoami-demo",
-            },
+            "message": "Backup archive created.",
+            "artifact_name": f"whoami-demo-{backup_run_id}.tar.gz",
+            "artifact_path": f"/var/lib/forgebox-agent/backups/whoami-demo/{backup_run_id}/whoami-demo-{backup_run_id}.tar.gz",
+            "size_bytes": 4096,
+            "checksum_sha256": "a" * 64,
         }
     ]
+
+
+def test_backup_job_runner_fails_backup_run_safely_on_error() -> None:
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+    job_id = str(uuid4())
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.failed_errors: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="backup.deployment.create",
+                payload={
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("generic complete_job should not be called")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("generic fail_job should not be called")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            return BackupExecutionContext.model_validate(
+                {
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "job_id": job_id,
+                    "deployment_id": str(deployment_id),
+                    "deployment_name": "whoami-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": f"whoami-demo-{backup_run_id}.tar.gz",
+                    "deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def complete_backup_run(
+            self,
+            identity: AgentIdentity,
+            backup_run_id_raw: str,
+            job_id_raw: str,
+            result: BackupArtifactResult,
+        ):
+            raise AssertionError("complete_backup_run should not be called")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            self.failed_errors.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class ExplodingExecutor:
+        def create_deployment_backup(self, context: BackupExecutionContext) -> BackupArtifactResult:
+            raise RuntimeError("fb_agent_secret backup exploded")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=ExplodingExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.failed_errors == ["[redacted-token] backup exploded"]

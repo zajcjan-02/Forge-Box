@@ -34,6 +34,8 @@ def _build_settings(test_dir: Path) -> AgentSettings:
         forgebox_agent_identity_path=test_dir / "identity.json",
         forgebox_enable_docker_compose_runtime=False,
         forgebox_agent_runtime_dir=test_dir / "runtime",
+        forgebox_backup_root=test_dir / "backups",
+        forgebox_backup_compression="gzip",
         forgebox_host_display_name="simulated-agent-host",
         forgebox_environment_type="container",
         forgebox_host_info_refresh_on_startup=True,

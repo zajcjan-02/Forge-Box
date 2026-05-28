@@ -4,6 +4,7 @@ from pydantic import ValidationError
 
 from forgebox_agent.backup import (
     BACKUP_JOB_TYPES,
+    BackupCreateRunJobPayload,
     BackupRequest,
     BackupVerifyRequest,
     JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
@@ -82,7 +83,7 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
 def validate_backup_job_payload(job_type: str, payload: dict[str, Any]) -> None:
     try:
         if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
-            BackupRequest.model_validate(payload)
+            BackupCreateRunJobPayload.model_validate(payload)
             return
         if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
             BackupVerifyRequest.model_validate(payload)

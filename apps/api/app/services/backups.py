@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+import re
 from uuid import UUID
 
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from app.models.backup_policy import BackupPolicy
 from app.models.backup_run import BackupRun
 from app.models.deployment import Deployment
 from app.models.job import Job
+from app.services.agents import authenticate_agent
 from app.services.backup_constants import (
     BACKUP_EVENT_TYPE_CREATED,
     BACKUP_EVENT_TYPE_ERROR,
@@ -42,7 +44,10 @@ from app.services.backup_rules import (
 from app.services.deployment_constants import DEPLOYMENT_STATUS_REMOVED
 from app.services.deployment_exceptions import DeploymentConflictError, DeploymentNotFoundError
 from app.services.deployments import get_deployment
-from app.services.jobs import create_job
+from app.services.job_exceptions import JobAccessError
+from app.services.jobs import complete_job, create_job, fail_job
+
+TRUSTED_DOCKER_VOLUME_NAME_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _utc_now() -> datetime:
@@ -95,10 +100,106 @@ def _get_deployment_for_backup(db: Session, deployment_id: UUID) -> Deployment:
 
 
 def _build_backup_run_artifact_name(deployment_name: str, run_id: UUID, created_at: datetime) -> str:
-    timestamp = created_at.strftime("%Y%m%dT%H%M%SZ")
-    return validate_backup_artifact_name(
-        f"{deployment_name}-backup-{timestamp}-{run_id.hex[:8]}.tar"
-    )
+    del created_at
+    return validate_backup_artifact_name(f"{deployment_name}-{run_id}.tar.gz")
+
+
+def _sanitize_optional_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = sanitize_text(value)
+    return candidate or None
+
+
+def _resolve_compose_directory(deployment: Deployment) -> str | None:
+    if deployment.working_directory:
+        candidate = _sanitize_optional_text(deployment.working_directory)
+        if candidate is not None:
+            return candidate
+
+    metadata = deployment.metadata_json if isinstance(deployment.metadata_json, dict) else {}
+    runtime_result = metadata.get("last_runtime_result")
+    if not isinstance(runtime_result, dict):
+        return None
+    details = runtime_result.get("details")
+    if not isinstance(details, dict):
+        return None
+    return _sanitize_optional_text(details.get("working_directory"))
+
+
+def _extract_named_volumes_from_mapping(metadata: dict[str, object]) -> list[dict[str, str]]:
+    raw_named_volumes = metadata.get("named_volumes")
+    if not isinstance(raw_named_volumes, list):
+        return []
+
+    named_volumes: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_named_volumes:
+        name = None
+        if isinstance(item, str):
+            name = item.strip()
+        elif isinstance(item, dict):
+            raw_name = item.get("name")
+            if isinstance(raw_name, str):
+                name = raw_name.strip()
+
+        if not name or not TRUSTED_DOCKER_VOLUME_NAME_REGEX.fullmatch(name) or name in seen:
+            continue
+        named_volumes.append({"name": name})
+        seen.add(name)
+
+    return named_volumes
+
+
+def _resolve_named_volumes(deployment: Deployment) -> list[dict[str, str]]:
+    metadata = deployment.metadata_json if isinstance(deployment.metadata_json, dict) else {}
+    named_volumes = _extract_named_volumes_from_mapping(metadata)
+    if named_volumes:
+        return named_volumes
+
+    runtime_result = metadata.get("last_runtime_result")
+    if not isinstance(runtime_result, dict):
+        return []
+    details = runtime_result.get("details")
+    if not isinstance(details, dict):
+        return []
+    return _extract_named_volumes_from_mapping(details)
+
+
+def _get_authenticated_backup_run(
+    db: Session,
+    *,
+    agent_id: UUID,
+    agent_token: str,
+    backup_run_id: UUID,
+) -> BackupRun:
+    authenticate_agent(db, agent_id=agent_id, agent_token=agent_token)
+    run = _get_backup_run_or_raise(db, backup_run_id)
+    if run.agent_id != agent_id:
+        raise JobAccessError("Backup run does not belong to the authenticated agent.")
+    return run
+
+
+def _get_linked_backup_job_for_run(
+    db: Session,
+    *,
+    run: BackupRun,
+    agent_id: UUID,
+    job_id: UUID,
+) -> Job:
+    if run.job_id is None or run.job_id != job_id:
+        raise BackupValidationError("backup_run_id must match the linked backup job.")
+
+    job = db.scalar(select(Job).where(Job.id == job_id))
+    if job is None:
+        raise BackupValidationError("Linked backup job not found.")
+    if job.agent_id != agent_id:
+        raise JobAccessError("Backup job does not belong to the authenticated agent.")
+    if job.type != JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+        raise BackupValidationError("Linked job must be a backup.deployment.create job.")
+    if job.deployment_id != run.deployment_id:
+        raise BackupValidationError("Linked backup job must match the backup deployment.")
+    return job
 
 
 def list_backup_policies(
@@ -327,6 +428,94 @@ def create_manual_backup_run(
     )
     db.commit()
     return _get_backup_run_or_raise(db, persisted_run.id), job
+
+
+def get_agent_backup_run_context(
+    db: Session,
+    *,
+    agent_id: UUID,
+    agent_token: str,
+    backup_run_id: UUID,
+    job_id: UUID,
+) -> dict[str, object]:
+    run = _get_authenticated_backup_run(
+        db,
+        agent_id=agent_id,
+        agent_token=agent_token,
+        backup_run_id=backup_run_id,
+    )
+    policy = _get_backup_policy_or_raise(db, run.policy_id)
+    deployment = _get_deployment_for_backup(db, run.deployment_id)
+    _get_linked_backup_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
+
+    if policy.deployment_id != deployment.id or policy.agent_id != run.agent_id or policy.node_id != run.node_id:
+        raise BackupValidationError("Backup run must match the linked deployment and policy.")
+
+    return {
+        "backup_run_id": run.id,
+        "policy_id": policy.id,
+        "job_id": job_id,
+        "deployment_id": deployment.id,
+        "deployment_name": deployment.name,
+        "target_type": policy.target_type,
+        "scopes": list(policy.scopes_json or []),
+        "artifact_name": run.artifact_name,
+        "deployment_metadata": sanitize_json_mapping(deployment.metadata_json),
+        "runtime": _sanitize_optional_text(deployment.runtime),
+        "runtime_deployment_id": _sanitize_optional_text(deployment.runtime_deployment_id),
+        "compose_directory": _resolve_compose_directory(deployment),
+        "named_volumes": _resolve_named_volumes(deployment),
+    }
+
+
+def complete_agent_backup_run(
+    db: Session,
+    *,
+    agent_id: UUID,
+    agent_token: str,
+    backup_run_id: UUID,
+    job_id: UUID,
+    result: dict[str, object],
+) -> Job:
+    run = _get_authenticated_backup_run(
+        db,
+        agent_id=agent_id,
+        agent_token=agent_token,
+        backup_run_id=backup_run_id,
+    )
+    _get_linked_backup_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
+    return complete_job(
+        db,
+        agent_id=agent_id,
+        agent_token=agent_token,
+        job_id=job_id,
+        result=sanitize_json_mapping(result),
+    )
+
+
+def fail_agent_backup_run(
+    db: Session,
+    *,
+    agent_id: UUID,
+    agent_token: str,
+    backup_run_id: UUID,
+    job_id: UUID,
+    error_message: str,
+) -> Job:
+    run = _get_authenticated_backup_run(
+        db,
+        agent_id=agent_id,
+        agent_token=agent_token,
+        backup_run_id=backup_run_id,
+    )
+    _get_linked_backup_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
+    return fail_job(
+        db,
+        agent_id=agent_id,
+        agent_token=agent_token,
+        job_id=job_id,
+        error_message=error_message,
+    )
 
 
 def mark_backup_run_running(db: Session, backup_run_id: UUID) -> BackupRun:

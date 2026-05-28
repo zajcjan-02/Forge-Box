@@ -2,6 +2,7 @@ import logging
 import time
 from collections.abc import Callable
 
+from forgebox_agent.backup import LocalBackupExecutor
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.config import AgentSettings
 from forgebox_agent.host_info import AgentHostInfo, collect_host_info
@@ -42,6 +43,11 @@ class ForgeBoxAgentApp:
             runtime_adapter=DockerComposeRuntimeAdapter(
                 enabled=self.settings.forgebox_enable_docker_compose_runtime,
                 runtime_dir=self.settings.forgebox_agent_runtime_dir,
+            ),
+            deployment_backup_executor=LocalBackupExecutor(
+                backup_root=self.settings.forgebox_backup_root,
+                runtime_dir=self.settings.forgebox_agent_runtime_dir,
+                compression=self.settings.forgebox_backup_compression,
             ),
             logger=self.logger,
         )

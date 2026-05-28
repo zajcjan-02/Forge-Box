@@ -303,8 +303,7 @@ def test_create_manual_backup_run_queues_job_and_records_initial_events(
     assert backup_run.node_id == agent.node_id
     assert backup_run.job_id == job.id
     assert backup_run.status == "queued"
-    assert backup_run.artifact_name.startswith("whoami-demo-backup-")
-    assert backup_run.artifact_name.endswith(".tar")
+    assert backup_run.artifact_name == f"whoami-demo-{backup_run.id}.tar.gz"
     assert backup_run.metadata_json["policy_name"] == "whoami-manual"
     assert backup_run.metadata_json["target_type"] == "local_agent_filesystem"
     assert backup_run.metadata_json["target_config"] == {"backup_root": "default"}
@@ -350,8 +349,8 @@ def test_backup_job_completion_updates_run_and_sanitizes_result(
         job_id=job.id,
         result={
             "message": "Backup completed for fb_agent_secret",
-            "artifact_name": "whoami-demo-final.tar",
-            "artifact_path": "/var/lib/forgebox-agent/backups/fb_join_secret.tar",
+            "artifact_name": "whoami-demo-final.tar.gz",
+            "artifact_path": "/var/lib/forgebox-agent/backups/fb_join_secret.tar.gz",
             "size_bytes": 4096,
             "checksum_sha256": "a" * 64,
         },
@@ -364,7 +363,7 @@ def test_backup_job_completion_updates_run_and_sanitizes_result(
     assert updated_run.status == "succeeded"
     assert updated_run.started_at is not None
     assert updated_run.completed_at is not None
-    assert updated_run.artifact_name == "whoami-demo-final.tar"
+    assert updated_run.artifact_name == "whoami-demo-final.tar.gz"
     assert updated_run.size_bytes == 4096
     assert updated_run.checksum_sha256 == "a" * 64
     assert updated_run.error_message is None

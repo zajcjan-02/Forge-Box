@@ -17,6 +17,8 @@ def test_config_loads_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FORGEBOX_AGENT_IDENTITY_PATH", "/tmp/identity.json")
     monkeypatch.setenv("FORGEBOX_ENABLE_DOCKER_COMPOSE_RUNTIME", "true")
     monkeypatch.setenv("FORGEBOX_AGENT_RUNTIME_DIR", "/tmp/runtime")
+    monkeypatch.setenv("FORGEBOX_BACKUP_ROOT", "/tmp/backups")
+    monkeypatch.setenv("FORGEBOX_BACKUP_COMPRESSION", "gzip")
     monkeypatch.setenv("FORGEBOX_HOST_DISPLAY_NAME", "simulated-agent-host")
     monkeypatch.setenv("FORGEBOX_ENVIRONMENT_TYPE", "container")
     monkeypatch.setenv("FORGEBOX_HOST_INFO_REFRESH_ON_STARTUP", "true")
@@ -34,6 +36,8 @@ def test_config_loads_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.forgebox_agent_identity_path == Path("/tmp/identity.json")
     assert settings.forgebox_enable_docker_compose_runtime is True
     assert settings.forgebox_agent_runtime_dir == Path("/tmp/runtime")
+    assert settings.forgebox_backup_root == Path("/tmp/backups")
+    assert settings.forgebox_backup_compression == "gzip"
     assert settings.forgebox_host_display_name == "simulated-agent-host"
     assert settings.forgebox_environment_type == "container"
     assert settings.forgebox_host_info_refresh_on_startup is True

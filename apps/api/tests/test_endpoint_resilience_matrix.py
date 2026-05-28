@@ -521,6 +521,23 @@ def _assert_backup_event_list(
     return _assert
 
 
+def _assert_agent_backup_context(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert set(body) >= {
+        "backup_run_id",
+        "policy_id",
+        "job_id",
+        "deployment_id",
+        "deployment_name",
+        "target_type",
+        "scopes",
+        "artifact_name",
+        "deployment_metadata",
+        "named_volumes",
+    }
+
+
 def _assert_latest_runtime_capabilities(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
     body = response.json()
     assert isinstance(body, dict)
@@ -750,6 +767,38 @@ class MatrixContext:
         response = self.client.post(path, **kwargs)
         assert response.status_code == 201
         return response.json()
+
+    def prepare_backup_run(
+        self,
+        *,
+        scopes: Sequence[str] | None = None,
+        deployment_name: str | None = None,
+        working_directory: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        job_state: Literal["queued", "dispatched", "running"] = "queued",
+    ) -> tuple[AgentFixture, Any, dict[str, Any], dict[str, Any]]:
+        agent, deployment = self.create_template_deployment(name=deployment_name or self.unique("whoami"))
+        if working_directory is not None:
+            deployment.working_directory = working_directory
+        if metadata is not None:
+            deployment.metadata_json = {**(deployment.metadata_json or {}), **dict(metadata)}
+        if working_directory is not None or metadata is not None:
+            self.db_session.commit()
+            self.db_session.refresh(deployment)
+
+        policy = self.create_backup_policy_api(
+            deployment_id=deployment.id,
+            scopes=scopes,
+        )
+        run = self.create_backup_run_api(policy_id=policy["id"])
+
+        if job_state == "dispatched":
+            self.dispatch_job(agent, run["job"]["id"])
+        elif job_state == "running":
+            self.dispatch_job(agent, run["job"]["id"])
+            self.start_job(agent, run["job"]["id"])
+
+        return agent, deployment, policy, run
 
     def add_metric_snapshot(self, node_id: UUID, *, index: int = 1) -> NodeMetricSnapshot:
         snapshot = NodeMetricSnapshot(
@@ -5053,6 +5102,324 @@ def _runtime_specs() -> list[EndpointSpec]:
     ]
 
 
+def _agent_backup_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/backup-runs/{run_id}/context",
+            cases=[
+                EndpointCase(
+                    "queued_basic",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(
+                            working_directory=f"/var/lib/forgebox-agent/runtime/compose/{ctx.unique('backup')}",
+                            metadata={"named_volumes": [ctx.unique("vol")]},
+                        ),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_backup_context,
+                ),
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_backup_context,
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_backup_context,
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/backup-runs/not-a-uuid/context",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/backup-runs/{run_id}/complete",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "result": {
+                                    "message": "Backup archive created.",
+                                    "artifact_name": prepared[3]["backup_run"]["artifact_name"],
+                                    "artifact_path": f"/var/lib/forgebox-agent/backups/{prepared[1].name}/{prepared[3]['backup_run']['id']}/{prepared[3]['backup_run']['artifact_name']}",
+                                    "size_bytes": 4096,
+                                    "checksum_sha256": "a" * 64,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "result": {
+                                    "message": "Backup archive created.",
+                                    "artifact_name": prepared[3]["backup_run"]["artifact_name"],
+                                    "artifact_path": f"/var/lib/forgebox-agent/backups/{prepared[1].name}/{prepared[3]['backup_run']['id']}/{prepared[3]['backup_run']['artifact_name']}",
+                                    "size_bytes": 8192,
+                                    "checksum_sha256": "b" * 64,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "alternate_payload",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "result": {
+                                    "message": "Backup archive created for alternate payload",
+                                    "artifact_name": prepared[3]["backup_run"]["artifact_name"],
+                                    "artifact_path": f"/var/lib/forgebox-agent/backups/{prepared[1].name}/{prepared[3]['backup_run']['id']}/{prepared[3]['backup_run']['artifact_name']}",
+                                    "size_bytes": 16384,
+                                    "checksum_sha256": "c" * 64,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/backup-runs/not-a-uuid/complete",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                                "result": {
+                                    "message": "Backup archive created.",
+                                    "artifact_name": "backup.tar.gz",
+                                    "artifact_path": "/var/lib/forgebox-agent/backups/demo/backup.tar.gz",
+                                    "size_bytes": 1,
+                                    "checksum_sha256": "a" * 64,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_checksum",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "result": {
+                                    "message": "Backup archive created.",
+                                    "artifact_name": prepared[3]["backup_run"]["artifact_name"],
+                                    "artifact_path": f"/var/lib/forgebox-agent/backups/{prepared[1].name}/{prepared[3]['backup_run']['id']}/{prepared[3]['backup_run']['artifact_name']}",
+                                    "size_bytes": 4096,
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/backup-runs/{run_id}/fail",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "error_message": "backup failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "error_message": "backup failed while running",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "redacted_error",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                                "error_message": "fb_agent_secret backup failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="backup.deployment.create", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/backup-runs/not-a-uuid/fail",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                                "error_message": "backup failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_error_message",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_backup_run(job_state="running"),
+                        _request(
+                            f"/api/v1/agents/backup-runs/{prepared[3]['backup_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[3]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
 ENDPOINT_SPECS: list[EndpointSpec] = [
     *_health_specs(),
     *_system_specs(),
@@ -5060,6 +5427,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_registration_specs(),
     *_agent_mutation_specs(),
     *_agent_job_specs(),
+    *_agent_backup_specs(),
     *_agent_read_specs(),
     *_app_template_specs(),
     *_job_specs(),

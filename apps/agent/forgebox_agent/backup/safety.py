@@ -38,6 +38,8 @@ JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY = "backup.deployment.verify"
 
 BACKUP_ARTIFACT_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 BACKUP_ARTIFACT_NAME_REGEX = re.compile(BACKUP_ARTIFACT_NAME_PATTERN)
+DOCKER_NAMED_VOLUME_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+DOCKER_NAMED_VOLUME_NAME_REGEX = re.compile(DOCKER_NAMED_VOLUME_NAME_PATTERN)
 
 BACKUP_STATUSES = {
     BACKUP_STATUS_PENDING,
@@ -92,6 +94,12 @@ ALLOWED_BACKUP_REQUEST_KEYS = {
     "target_type",
     "scopes",
     "artifact_name",
+}
+
+ALLOWED_BACKUP_RUN_JOB_KEYS = {
+    "backup_run_id",
+    "policy_id",
+    "deployment_id",
 }
 
 BLOCKED_BACKUP_PAYLOAD_KEYS = {
@@ -212,6 +220,20 @@ def validate_backup_artifact_name(name: str) -> str:
     validate_no_path_traversal(candidate)
     if not BACKUP_ARTIFACT_NAME_REGEX.fullmatch(candidate):
         raise ValueError("artifact_name may contain only letters, numbers, dot, underscore, and dash.")
+    return candidate
+
+
+def validate_docker_named_volume_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError("volume name must be a string.")
+
+    candidate = name.strip()
+    if not candidate:
+        raise ValueError("volume name is required.")
+
+    validate_no_path_traversal(candidate)
+    if not DOCKER_NAMED_VOLUME_NAME_REGEX.fullmatch(candidate):
+        raise ValueError("volume name may contain only letters, numbers, dot, underscore, and dash.")
     return candidate
 
 

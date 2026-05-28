@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
+from forgebox_agent.backup import BackupArtifactResult
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.identity import AgentIdentity
@@ -351,6 +352,98 @@ def test_job_complete_and_reject_requests_include_identity_and_body() -> None:
                 "agent_id": "11111111-1111-1111-1111-111111111111",
                 "agent_token": "fb_agent_registered",
                 "reason": "unsupported job type",
+            },
+        ),
+    ]
+
+
+def test_backup_run_context_complete_and_fail_requests_use_agent_backup_routes() -> None:
+    observed: list[tuple[str, dict[str, object]]] = []
+    backup_run_id = "33333333-3333-3333-3333-333333333333"
+    job_id = "44444444-4444-4444-4444-444444444444"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        observed.append((str(request.url), body))
+        if request.url.path.endswith("/context"):
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "backup_run_id": backup_run_id,
+                    "policy_id": "55555555-5555-5555-5555-555555555555",
+                    "job_id": job_id,
+                    "deployment_id": "66666666-6666-6666-6666-666666666666",
+                    "deployment_name": "whoami-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": "whoami-demo-33333333-3333-3333-3333-333333333333.tar.gz",
+                    "deployment_metadata": {"template_id": "whoami"},
+                    "runtime": "docker_compose",
+                    "runtime_deployment_id": "whoami-demo",
+                    "compose_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                    "named_volumes": [],
+                },
+            )
+        return httpx.Response(status_code=200, json={"status": "ok"})
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+    identity = AgentIdentity(
+        agent_id="11111111-1111-1111-1111-111111111111",
+        node_id="22222222-2222-2222-2222-222222222222",
+        agent_token="fb_agent_registered",
+    )
+
+    context = client.get_backup_run_context(identity, backup_run_id, job_id)
+    client.complete_backup_run(
+        identity,
+        backup_run_id,
+        job_id,
+        BackupArtifactResult(
+            message="Backup archive created.",
+            artifact_name="whoami-demo-33333333-3333-3333-3333-333333333333.tar.gz",
+            artifact_path="/var/lib/forgebox-agent/backups/whoami-demo/33333333-3333-3333-3333-333333333333/whoami-demo-33333333-3333-3333-3333-333333333333.tar.gz",
+            size_bytes=4096,
+            checksum_sha256="a" * 64,
+        ),
+    )
+    client.fail_backup_run(identity, backup_run_id, job_id, "archive failed")
+
+    assert context.deployment_name == "whoami-demo"
+    assert observed == [
+        (
+            f"http://api:8000/api/v1/agents/backup-runs/{backup_run_id}/context",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "job_id": job_id,
+            },
+        ),
+        (
+            f"http://api:8000/api/v1/agents/backup-runs/{backup_run_id}/complete",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "job_id": job_id,
+                "result": {
+                    "message": "Backup archive created.",
+                    "artifact_name": "whoami-demo-33333333-3333-3333-3333-333333333333.tar.gz",
+                    "artifact_path": "/var/lib/forgebox-agent/backups/whoami-demo/33333333-3333-3333-3333-333333333333/whoami-demo-33333333-3333-3333-3333-333333333333.tar.gz",
+                    "size_bytes": 4096,
+                    "checksum_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                },
+            },
+        ),
+        (
+            f"http://api:8000/api/v1/agents/backup-runs/{backup_run_id}/fail",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "job_id": job_id,
+                "error_message": "archive failed",
             },
         ),
     ]

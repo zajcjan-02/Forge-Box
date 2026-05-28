@@ -1,10 +1,12 @@
-from forgebox_agent.backup.base import BackupExecutor
+from forgebox_agent.backup.base import BackupExecutor, DeploymentBackupExecutor
 from forgebox_agent.backup.fake import (
     FAKE_BACKUP_CREATE_MESSAGE,
     FAKE_BACKUP_VERIFY_MESSAGE,
     FakeBackupExecutor,
 )
+from forgebox_agent.backup.local import LocalBackupExecutor
 from forgebox_agent.backup.safety import (
+    ALLOWED_BACKUP_RUN_JOB_KEYS,
     BACKUP_JOB_TYPES,
     BACKUP_SCOPE_DEPLOYMENT_COMPOSE_DIRECTORY,
     BACKUP_SCOPE_DEPLOYMENT_METADATA,
@@ -12,6 +14,7 @@ from forgebox_agent.backup.safety import (
     BACKUP_STATUS_PENDING,
     BACKUP_STATUS_VERIFYING,
     BACKUP_TARGET_TYPE_LOCAL_AGENT_FILESYSTEM,
+    validate_docker_named_volume_name,
     JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
     JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
     is_safe_relative_name,
@@ -22,6 +25,10 @@ from forgebox_agent.backup.safety import (
     validate_no_path_traversal,
 )
 from forgebox_agent.backup.types import (
+    BackupArtifactResult,
+    BackupCreateRunJobPayload,
+    BackupExecutionContext,
+    BackupNamedVolume,
     BackupRequest,
     BackupResult,
     BackupVerifyRequest,
@@ -29,6 +36,7 @@ from forgebox_agent.backup.types import (
 )
 
 __all__ = [
+    "ALLOWED_BACKUP_RUN_JOB_KEYS",
     "BACKUP_JOB_TYPES",
     "BACKUP_SCOPE_DEPLOYMENT_COMPOSE_DIRECTORY",
     "BACKUP_SCOPE_DEPLOYMENT_METADATA",
@@ -37,19 +45,26 @@ __all__ = [
     "BACKUP_STATUS_VERIFYING",
     "BACKUP_TARGET_TYPE_LOCAL_AGENT_FILESYSTEM",
     "BackupExecutor",
+    "BackupArtifactResult",
+    "BackupCreateRunJobPayload",
+    "BackupExecutionContext",
+    "BackupNamedVolume",
     "BackupRequest",
     "BackupResult",
     "BackupVerifyRequest",
     "BackupVerifyResult",
+    "DeploymentBackupExecutor",
     "FAKE_BACKUP_CREATE_MESSAGE",
     "FAKE_BACKUP_VERIFY_MESSAGE",
     "FakeBackupExecutor",
     "JOB_TYPE_BACKUP_DEPLOYMENT_CREATE",
     "JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY",
+    "LocalBackupExecutor",
     "is_safe_relative_name",
     "safe_join_under_root",
     "validate_backup_artifact_name",
     "validate_backup_scopes",
     "validate_backup_target_type",
+    "validate_docker_named_volume_name",
     "validate_no_path_traversal",
 ]

@@ -3,6 +3,7 @@ from typing import Any
 
 import httpx
 
+from forgebox_agent.backup import BackupArtifactResult, BackupExecutionContext
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.jobs import AgentJob
@@ -172,6 +173,56 @@ class ForgeBoxAgentClient:
             f"/api/v1/agents/jobs/{job_id}/fail",
             json={
                 **self._agent_auth_payload(identity),
+                "error_message": error_message,
+            },
+        )
+
+    def get_backup_run_context(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+    ) -> BackupExecutionContext:
+        payload = self._request_json(
+            "POST",
+            f"/api/v1/agents/backup-runs/{backup_run_id}/context",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+            },
+        )
+        return BackupExecutionContext.model_validate(payload)
+
+    def complete_backup_run(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+        result: BackupArtifactResult,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v1/agents/backup-runs/{backup_run_id}/complete",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+                "result": result.model_dump(mode="json", exclude={"log_messages", "status"}),
+            },
+        )
+
+    def fail_backup_run(
+        self,
+        identity: AgentIdentity,
+        backup_run_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v1/agents/backup-runs/{backup_run_id}/fail",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
                 "error_message": error_message,
             },
         )

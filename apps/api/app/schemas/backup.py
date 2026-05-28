@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.security import sanitize_json_mapping, sanitize_text
-from app.schemas.job import JobRead
+from app.schemas.job import AgentAuthRequest, JobRead
 from app.services.backup_constants import (
     ALLOWED_BACKUP_REQUEST_KEYS,
     ALLOWED_BACKUP_RUN_JOB_KEYS,
@@ -308,6 +308,133 @@ class BackupEventRead(BaseModel):
 class BackupRunJobResponse(BaseModel):
     backup_run: BackupRunRead
     job: JobRead
+
+
+class BackupNamedVolumeRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        return validate_backup_artifact_name(value)
+
+
+class AgentBackupRunContextRequest(AgentAuthRequest):
+    job_id: UUID
+
+
+class AgentBackupArtifactResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
+    artifact_name: str
+    artifact_path: str
+    size_bytes: int = Field(ge=0)
+    checksum_sha256: str
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _sanitize_message(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return sanitize_text(value)
+        return value
+
+    @field_validator("artifact_name")
+    @classmethod
+    def _validate_artifact_name(cls, value: str) -> str:
+        return validate_backup_artifact_name(value)
+
+    @field_validator("artifact_path", mode="before")
+    @classmethod
+    def _sanitize_artifact_path(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            candidate = sanitize_text(value)
+            if not candidate:
+                raise ValueError("artifact_path is required.")
+            return candidate
+        return value
+
+    @field_validator("checksum_sha256")
+    @classmethod
+    def _validate_checksum_sha256(cls, value: str) -> str:
+        candidate = value.strip().lower()
+        if len(candidate) != 64 or any(ch not in "0123456789abcdef" for ch in candidate):
+            raise ValueError("checksum_sha256 must be a 64-character lowercase hex string.")
+        return candidate
+
+
+class AgentBackupRunCompleteRequest(AgentAuthRequest):
+    job_id: UUID
+    result: AgentBackupArtifactResult
+
+
+class AgentBackupRunFailRequest(AgentAuthRequest):
+    job_id: UUID
+    error_message: str
+
+    @field_validator("error_message", mode="before")
+    @classmethod
+    def _sanitize_error_message(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            candidate = sanitize_text(value)
+            if not candidate:
+                raise ValueError("error_message is required.")
+            return candidate
+        return value
+
+
+class AgentBackupRunContextRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backup_run_id: UUID
+    policy_id: UUID
+    job_id: UUID
+    deployment_id: UUID
+    deployment_name: str
+    target_type: AcceptedBackupTargetTypeValue
+    scopes: list[BackupScopeValue] = Field(default_factory=list)
+    artifact_name: str
+    deployment_metadata: dict[str, Any] = Field(default_factory=dict)
+    runtime: str | None = None
+    runtime_deployment_id: str | None = None
+    compose_directory: str | None = None
+    named_volumes: list[BackupNamedVolumeRead] = Field(default_factory=list)
+
+    @field_validator("deployment_name")
+    @classmethod
+    def _validate_deployment_name(cls, value: str) -> str:
+        try:
+            validate_template_deployment_name(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        return value.strip()
+
+    @field_validator("scopes", mode="before")
+    @classmethod
+    def _validate_scopes(cls, value: Any) -> list[str]:
+        return validate_backup_scopes(value)
+
+    @field_validator("artifact_name")
+    @classmethod
+    def _validate_artifact_name(cls, value: str) -> str:
+        return validate_backup_artifact_name(value)
+
+    @field_validator("deployment_metadata", mode="before")
+    @classmethod
+    def _sanitize_deployment_metadata(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return sanitize_json_mapping(value)
+        return value
+
+    @field_validator("runtime", "runtime_deployment_id", "compose_directory", mode="before")
+    @classmethod
+    def _sanitize_optional_strings(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            candidate = sanitize_text(value)
+            return candidate or None
+        return value
 
 
 class _BaseBackupJobRequest(BaseModel):
