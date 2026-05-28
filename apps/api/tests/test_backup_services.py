@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.agent import Agent
 from app.models.node import Node
 from app.services.app_templates import create_template_deployment_job
-from app.services.backup_exceptions import BackupConflictError, BackupValidationError
+from app.services.backup_exceptions import BackupValidationError
 from app.services.backups import (
     create_backup_policy,
     create_manual_backup_run,

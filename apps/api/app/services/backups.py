@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import select
@@ -395,7 +395,7 @@ def mark_backup_run_succeeded(
         BACKUP_EVENT_TYPE_STATUS_CHANGED,
         f"Backup run status changed to {BACKUP_STATUS_SUCCEEDED}",
         metadata={"status": BACKUP_STATUS_SUCCEEDED},
-        created_at=now,
+        created_at=now + timedelta(microseconds=1),
     )
     db.commit()
     return _get_backup_run_or_raise(db, run.id)
@@ -434,7 +434,7 @@ def mark_backup_run_failed(
         BACKUP_EVENT_TYPE_STATUS_CHANGED,
         f"Backup run status changed to {BACKUP_STATUS_FAILED}",
         metadata={"status": BACKUP_STATUS_FAILED},
-        created_at=now,
+        created_at=now + timedelta(microseconds=1),
     )
     db.commit()
     return _get_backup_run_or_raise(db, run.id)
