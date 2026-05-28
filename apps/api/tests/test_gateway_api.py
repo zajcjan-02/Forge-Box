@@ -11,7 +11,11 @@ from app.services.app_templates import create_template_deployment_job
 from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.gateway_exceptions import GatewayUnavailableError
 from app.services.gateway_runtime import GatewayHealth
-from app.services.gateway_routes import create_gateway_route
+from app.services.gateway_routes import (
+    create_gateway_route,
+    disable_gateway_route,
+    remove_gateway_route,
+)
 from app.services.token_utils import hash_token
 
 
@@ -519,10 +523,80 @@ def test_gateway_route_apply_returns_503_when_gateway_is_unavailable(
     )
 
     response = client.post(f"/api/v1/gateway/routes/{route.id}/apply", json={})
+    detail_response = client.get(f"/api/v1/gateway/routes/{route.id}")
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Gateway is unavailable: connection refused."
     assert "traceback" not in response.text.lower()
+    assert detail_response.json()["status"] == "pending"
+    assert detail_response.json()["last_applied_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("mutate_route", "expected_detail"),
+    [
+        (disable_gateway_route, "Disabled gateway routes cannot be applied."),
+        (remove_gateway_route, "Removed gateway routes cannot be applied."),
+    ],
+)
+def test_gateway_route_apply_returns_409_for_disabled_or_removed_routes(
+    client: TestClient,
+    db_session: Session,
+    mutate_route,
+    expected_detail: str,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name=f"{uuid4().hex[:8]}-gateway-demo",
+    )
+    route = create_gateway_route(
+        db_session,
+        deployment_id=deployment.id,
+        route_slug=f"route-{uuid4().hex[:8]}",
+    )
+    mutate_route(db_session, route.id)
+
+    response = client.post(f"/api/v1/gateway/routes/{route.id}/apply", json={})
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": expected_detail}
+    assert "traceback" not in response.text.lower()
+
+
+def test_gateway_config_apply_returns_503_when_gateway_is_unavailable(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="config-failure-demo",
+    )
+    route = create_gateway_route(
+        db_session,
+        deployment_id=deployment.id,
+        route_slug="config-failure-demo",
+    )
+    _stub_gateway_client(
+        monkeypatch,
+        load_error=GatewayUnavailableError("Gateway is unavailable: connection refused."),
+    )
+
+    response = client.post("/api/v1/gateway/config/apply", json={})
+    detail_response = client.get(f"/api/v1/gateway/routes/{route.id}")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Gateway is unavailable: connection refused."}
+    assert "traceback" not in response.text.lower()
+    assert "token_hash" not in response.text
+    assert detail_response.json()["status"] == "pending"
+    assert detail_response.json()["last_applied_at"] is None
 
 
 def test_gateway_health_endpoint_returns_reachable_status(

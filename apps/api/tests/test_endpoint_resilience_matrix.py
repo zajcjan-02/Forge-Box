@@ -669,6 +669,26 @@ def _iter_application_routes() -> set[tuple[str, str]]:
     return routes
 
 
+def _is_gateway_route(path_template: str) -> bool:
+    return path_template.startswith("/api/v1/gateway") or path_template.endswith("/gateway-route")
+
+
+def _iter_gateway_application_routes() -> set[tuple[str, str]]:
+    return {
+        (method, path)
+        for method, path in _iter_application_routes()
+        if _is_gateway_route(path)
+    }
+
+
+def _iter_gateway_spec_routes() -> set[tuple[str, str]]:
+    return {
+        (spec.method, spec.path_template)
+        for spec in ENDPOINT_SPECS
+        if _is_gateway_route(spec.path_template)
+    }
+
+
 def _assert_no_sensitive_json(
     value: Any,
     *,
@@ -4256,6 +4276,20 @@ def test_endpoint_matrix_covers_all_application_routes() -> None:
     actual_routes = _iter_application_routes()
     declared_routes = {(spec.method, spec.path_template) for spec in ENDPOINT_SPECS}
     assert declared_routes == actual_routes
+
+
+def test_endpoint_matrix_covers_all_gateway_routes() -> None:
+    assert _iter_gateway_spec_routes() == _iter_gateway_application_routes()
+
+
+def test_every_gateway_endpoint_has_three_success_and_two_bad_request_cases() -> None:
+    for spec in ENDPOINT_SPECS:
+        if not _is_gateway_route(spec.path_template):
+            continue
+        success_count = sum(case.kind == "success" for case in spec.cases)
+        bad_request_count = sum(case.kind == "bad_request" for case in spec.cases)
+        assert success_count == 3, f"{spec.method} {spec.path_template} must have 3 success cases"
+        assert bad_request_count == 2, f"{spec.method} {spec.path_template} must have 2 bad_request cases"
 
 
 @pytest.mark.parametrize(

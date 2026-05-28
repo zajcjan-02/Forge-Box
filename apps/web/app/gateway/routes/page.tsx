@@ -20,7 +20,7 @@ export default async function GatewayRoutesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Gateway"
-        description="Local gateway route records, health, and deployment links for Stage 10D route management."
+        description="Local gateway route records, health, and deployment links for Stage 10 gateway management."
       />
       <div className="grid gap-6 xl:grid-cols-[0.75fr_1.25fr]">
         <Card title="Gateway Health" description="Health as reported by the backend wrapper around the local Caddy gateway.">
