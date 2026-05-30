@@ -11,7 +11,7 @@ from app.models.deployment import Deployment
 from app.models.node import Node
 from app.services.app_templates import create_template_deployment_job
 from app.services.backups import create_backup_policy, create_manual_backup_run
-from app.services.jobs import complete_job, mark_job_started, poll_next_job_for_agent
+from app.services.jobs import complete_job, fail_job, mark_job_started, poll_next_job_for_agent
 from app.services.restores import create_restore_run_from_backup_as_new, get_restore_run_events
 from app.services.token_utils import hash_token
 
@@ -208,6 +208,40 @@ def test_start_restore_run_endpoint_marks_restore_run_running(
     assert response.json()["status"] == "running"
 
 
+def test_start_restore_run_endpoint_rejects_terminal_transition(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="terminal-start-agent")
+    _, _, restore_run, restore_job = _create_restore_run_for_agent(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        source_deployment_name="terminal-start-source",
+        restore_deployment_name="terminal-start-restore",
+    )
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=restore_job.id,
+        error_message="restore failed before restart",
+    )
+
+    response = client.post(
+        f"/api/v1/agents/restore-runs/{restore_run.id}/start",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": str(restore_job.id),
+        },
+    )
+
+    assert response.status_code == 400
+
+
 def test_complete_restore_run_endpoint_marks_job_and_run_succeeded_and_sets_target_deployment(
     client: TestClient,
     db_session: Session,
@@ -272,6 +306,55 @@ def test_complete_restore_run_endpoint_marks_job_and_run_succeeded_and_sets_targ
     assert target_deployment.metadata_json["restored_from_backup_run_id"] == str(backup_run.id)
 
 
+def test_complete_restore_run_endpoint_does_not_create_target_deployment_when_job_not_started(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="queued-complete-agent")
+    _, _, restore_run, restore_job = _create_restore_run_for_agent(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        source_deployment_name="queued-complete-source",
+        restore_deployment_name="queued-complete-restore",
+    )
+
+    response = client.post(
+        f"/api/v1/agents/restore-runs/{restore_run.id}/complete",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": str(restore_job.id),
+            "result": {
+                "message": "Restored deployment created.",
+                "runtime": "docker_compose",
+                "target_deployment_status": "running",
+                "template_id": "whoami",
+                "runtime_deployment_id": "queued-complete-restore",
+                "working_directory": "/var/lib/forgebox-agent/runtime/compose/queued-complete-restore",
+                "ports": [],
+                "services": [],
+                "named_volumes": [],
+                "volume_restore_status": "skipped",
+            },
+        },
+    )
+
+    assert response.status_code == 409
+
+    restore_detail = client.get(f"/api/v1/restore-runs/{restore_run.id}")
+    assert restore_detail.status_code == 200
+    assert restore_detail.json()["target_deployment_id"] is None
+
+    existing_target = db_session.scalar(
+        select(Deployment).where(
+            Deployment.agent_id == agent.id,
+            Deployment.name == "queued-complete-restore",
+        )
+    )
+    assert existing_target is None
+
+
 def test_complete_restore_run_endpoint_rejects_unsafe_result_and_creates_no_deployment(
     client: TestClient,
     db_session: Session,
@@ -323,6 +406,105 @@ def test_complete_restore_run_endpoint_rejects_unsafe_result_and_creates_no_depl
     assert existing_target is None
 
 
+def test_complete_restore_run_endpoint_rejects_malformed_working_directory_and_creates_no_deployment(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="malformed-result-agent")
+    _, _, restore_run, restore_job = _create_restore_run_for_agent(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        source_deployment_name="malformed-source",
+        restore_deployment_name="malformed-restore",
+    )
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+
+    response = client.post(
+        f"/api/v1/agents/restore-runs/{restore_run.id}/complete",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": str(restore_job.id),
+            "result": {
+                "message": "Restored deployment created.",
+                "runtime": "docker_compose",
+                "target_deployment_status": "running",
+                "template_id": "whoami",
+                "runtime_deployment_id": "malformed-restore",
+                "working_directory": "/tmp/not-allowed",
+                "ports": [],
+                "services": [],
+                "named_volumes": [],
+                "volume_restore_status": "skipped",
+            },
+        },
+    )
+
+    assert response.status_code == 400
+
+    restore_detail = client.get(f"/api/v1/restore-runs/{restore_run.id}")
+    assert restore_detail.status_code == 200
+    assert restore_detail.json()["target_deployment_id"] is None
+
+    existing_target = db_session.scalar(
+        select(Deployment).where(
+            Deployment.agent_id == agent.id,
+            Deployment.name == "malformed-restore",
+        )
+    )
+    assert existing_target is None
+
+
+def test_restore_success_events_do_not_expose_tokens(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="redacted-success-agent")
+    _, _, restore_run, restore_job = _create_restore_run_for_agent(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        source_deployment_name="redacted-success-source",
+        restore_deployment_name="redacted-success-restore",
+    )
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=restore_job.id)
+
+    response = client.post(
+        f"/api/v1/agents/restore-runs/{restore_run.id}/complete",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": str(restore_job.id),
+            "result": {
+                "message": "fb_agent_secret restored deployment created.",
+                "runtime": "docker_compose",
+                "target_deployment_status": "running",
+                "template_id": "whoami",
+                "runtime_deployment_id": "redacted-success-restore",
+                "working_directory": "/var/lib/forgebox-agent/runtime/compose/redacted-success-restore",
+                "ports": [],
+                "services": [],
+                "named_volumes": [],
+                "volume_restore_status": "skipped",
+            },
+        },
+    )
+
+    assert response.status_code == 200
+
+    restore_events = client.get(f"/api/v1/restore-runs/{restore_run.id}/events")
+    assert restore_events.status_code == 200
+    assert any(
+        event["event_type"] == "runtime_reported"
+        and event["message"] == "[redacted-token] restored deployment created."
+        for event in restore_events.json()
+    )
+    assert "fb_agent_secret" not in restore_events.text
+
+
 def test_fail_restore_run_endpoint_marks_job_and_run_failed(
     client: TestClient,
     db_session: Session,
@@ -359,6 +541,13 @@ def test_fail_restore_run_endpoint_marks_job_and_run_failed(
     assert restore_detail.json()["error_message"] == "[redacted-token] restore failed"
     assert any(event.event_type == "error" for event in events)
     assert "fb_agent_secret" not in restore_detail.text
+    existing_target = db_session.scalar(
+        select(Deployment).where(
+            Deployment.agent_id == agent.id,
+            Deployment.name == "fail-restore",
+        )
+    )
+    assert existing_target is None
 
 
 def test_agent_cannot_complete_another_agents_restore_run(

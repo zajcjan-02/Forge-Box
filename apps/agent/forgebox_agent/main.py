@@ -37,14 +37,15 @@ class ForgeBoxAgentApp:
         self.sleep_fn = sleep_fn
         self.monotonic_fn = monotonic_fn
         self.logger = logger
+        runtime_adapter = DockerComposeRuntimeAdapter(
+            enabled=self.settings.forgebox_enable_docker_compose_runtime,
+            runtime_dir=self.settings.forgebox_agent_runtime_dir,
+        )
         self.job_runner = job_runner or AgentJobRunner(
             client=self.client,
             disk_path=self.settings.forgebox_agent_disk_path,
             metrics_getter=self.metrics_getter,
-            runtime_adapter=DockerComposeRuntimeAdapter(
-                enabled=self.settings.forgebox_enable_docker_compose_runtime,
-                runtime_dir=self.settings.forgebox_agent_runtime_dir,
-            ),
+            runtime_adapter=runtime_adapter,
             deployment_backup_executor=LocalBackupExecutor(
                 backup_root=self.settings.forgebox_backup_root,
                 runtime_dir=self.settings.forgebox_agent_runtime_dir,
@@ -53,10 +54,7 @@ class ForgeBoxAgentApp:
             restore_executor=LocalRestoreExecutor(
                 backup_root=self.settings.forgebox_backup_root,
                 runtime_dir=self.settings.forgebox_agent_runtime_dir,
-                runtime_adapter=DockerComposeRuntimeAdapter(
-                    enabled=self.settings.forgebox_enable_docker_compose_runtime,
-                    runtime_dir=self.settings.forgebox_agent_runtime_dir,
-                ),
+                runtime_adapter=runtime_adapter,
             ),
             logger=self.logger,
         )

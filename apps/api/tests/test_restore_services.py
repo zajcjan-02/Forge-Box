@@ -19,6 +19,7 @@ from app.services.restores import (
     get_restore_run,
     get_restore_run_events,
     list_restore_runs,
+    mark_restore_run_running,
 )
 from app.services.app_templates import create_template_deployment_job
 from app.services.jobs import (
@@ -391,3 +392,35 @@ def test_restore_job_lifecycle_syncs_running_and_failed_state_safely(
     assert any(event.event_type == "status_changed" and event.level == "error" for event in events)
     assert "fb_agent_secret" not in str(failed_run.metadata_json)
     assert "fb_agent_secret" not in str(events)
+
+
+def test_restore_run_running_transition_is_rejected_after_terminal_failure(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="restore-transition-agent")
+    _, _, backup_run = _mark_backup_run_succeeded(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        deployment_name="restore-transition-source",
+    )
+    assert backup_run is not None
+
+    restore_run, job = create_restore_run(
+        db_session,
+        backup_run_id=backup_run.id,
+        target_agent_id=agent.id,
+        new_deployment_name="restore-transition-target",
+    )
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=job.id,
+        error_message="restore failed",
+    )
+
+    with pytest.raises(RestoreConflictError, match="cannot transition"):
+        mark_restore_run_running(db_session, restore_run.id)

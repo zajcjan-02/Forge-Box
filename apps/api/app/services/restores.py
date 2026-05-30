@@ -64,6 +64,10 @@ RESTORE_ELIGIBLE_BACKUP_STATUSES = {
     BACKUP_STATUS_SUCCEEDED,
     BACKUP_STATUS_VERIFIED,
 }
+RESTORE_ACTIVE_STATUSES = {
+    RESTORE_STATUS_QUEUED,
+    RESTORE_STATUS_RUNNING,
+}
 
 
 def _utc_now() -> datetime:
@@ -128,6 +132,20 @@ def _sanitize_optional_text(value: object) -> str | None:
         return None
     candidate = sanitize_text(value)
     return candidate or None
+
+
+def _ensure_restore_run_can_start(run: RestoreRun) -> None:
+    if run.status == RESTORE_STATUS_RUNNING:
+        return
+    if run.status != RESTORE_STATUS_QUEUED:
+        raise RestoreConflictError(
+            f"Restore run cannot transition to {RESTORE_STATUS_RUNNING} from {run.status}."
+        )
+
+
+def _ensure_restore_run_is_active(run: RestoreRun, *, action: str) -> None:
+    if run.status not in RESTORE_ACTIVE_STATUSES:
+        raise RestoreConflictError(f"Restore run cannot {action} from {run.status} status.")
 
 
 def _get_authenticated_restore_run(
@@ -430,9 +448,6 @@ def _create_or_update_restore_target_deployment(
             },
             created_at=now + timedelta(microseconds=2 if created else 1),
         )
-
-    db.commit()
-    db.refresh(deployment)
     return deployment
 
 
@@ -678,15 +693,20 @@ def complete_agent_restore_run(
         agent_token=agent_token,
         restore_run_id=restore_run_id,
     )
+    _ensure_restore_run_is_active(run, action="complete")
     _get_linked_restore_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
     _create_or_update_restore_target_deployment(db, run=run, result=result)
-    return complete_job(
-        db,
-        agent_id=agent_id,
-        agent_token=agent_token,
-        job_id=job_id,
-        result=sanitize_json_mapping(result),
-    )
+    try:
+        return complete_job(
+            db,
+            agent_id=agent_id,
+            agent_token=agent_token,
+            job_id=job_id,
+            result=sanitize_json_mapping(result),
+        )
+    except Exception:
+        db.rollback()
+        raise
 
 
 def fail_agent_restore_run(
@@ -704,6 +724,7 @@ def fail_agent_restore_run(
         agent_token=agent_token,
         restore_run_id=restore_run_id,
     )
+    _ensure_restore_run_is_active(run, action="fail")
     _get_linked_restore_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
     return fail_job(
         db,
@@ -716,6 +737,7 @@ def fail_agent_restore_run(
 
 def mark_restore_run_running(db: Session, restore_run_id: UUID) -> RestoreRun:
     run = _get_restore_run_or_raise(db, restore_run_id)
+    _ensure_restore_run_can_start(run)
     if run.status == RESTORE_STATUS_RUNNING:
         return run
 
@@ -743,9 +765,11 @@ def mark_restore_run_succeeded(
     result: dict[str, object] | None = None,
 ) -> RestoreRun:
     run = _get_restore_run_or_raise(db, restore_run_id)
+    _ensure_restore_run_is_active(run, action="complete")
     now = _utc_now()
     sanitized_result = sanitize_json_mapping(result)
     run.status = RESTORE_STATUS_SUCCEEDED
+    run.started_at = run.started_at or now
     run.completed_at = now
     run.updated_at = now
     run.error_message = None
@@ -782,9 +806,11 @@ def mark_restore_run_failed(
     error_message: str,
 ) -> RestoreRun:
     run = _get_restore_run_or_raise(db, restore_run_id)
+    _ensure_restore_run_is_active(run, action="fail")
     now = _utc_now()
     sanitized_error = sanitize_text(error_message)
     run.status = RESTORE_STATUS_FAILED
+    run.started_at = run.started_at or now
     run.completed_at = now
     run.updated_at = now
     run.error_message = sanitized_error
@@ -816,8 +842,10 @@ def mark_restore_run_failed(
 
 def mark_restore_run_cancelled(db: Session, restore_run_id: UUID) -> RestoreRun:
     run = _get_restore_run_or_raise(db, restore_run_id)
+    _ensure_restore_run_is_active(run, action="cancel")
     now = _utc_now()
     run.status = RESTORE_STATUS_CANCELLED
+    run.started_at = run.started_at or now
     run.completed_at = now
     run.updated_at = now
     add_restore_event(
@@ -840,9 +868,11 @@ def mark_restore_run_validation_failed(
     error_message: str,
 ) -> RestoreRun:
     run = _get_restore_run_or_raise(db, restore_run_id)
+    _ensure_restore_run_is_active(run, action="reject")
     now = _utc_now()
     sanitized_error = sanitize_text(error_message)
     run.status = RESTORE_STATUS_VALIDATION_FAILED
+    run.started_at = run.started_at or now
     run.completed_at = now
     run.updated_at = now
     run.error_message = sanitized_error

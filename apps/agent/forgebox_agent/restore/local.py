@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import shutil
 import tarfile
 
 from forgebox_agent.backup.local import BACKUP_ARCHIVE_FORMAT_VERSION
@@ -62,74 +63,86 @@ class LocalRestoreExecutor(RestoreExecutor):
         if not isinstance(request, RestoreExecutionContext):
             raise ValueError("Restore execution requires a restore context.")
 
-        artifact_path, artifact_size, checksum_verified = self._validate_artifact_path(request)
-        archive_members, manifest_payload, deployment_payload = self._read_and_validate_archive(request, artifact_path)
-        template_id = self._resolve_template_id(request, manifest_payload, deployment_payload)
-        project_dir = self._prepare_project_directory(request.new_deployment_name)
-        reference_dir = project_dir / "restore-reference"
-        reference_dir.mkdir(parents=True, exist_ok=False)
-        self._write_reference_file(reference_dir / "manifest.json", manifest_payload)
-        self._write_reference_file(reference_dir / "deployment.json", deployment_payload)
+        project_dir: Path | None = None
+        try:
+            artifact_path, artifact_size, checksum_verified = self._validate_artifact_path(request)
+            archive_members, manifest_payload, deployment_payload = self._read_and_validate_archive(request, artifact_path)
+            template_id = self._resolve_template_id(request, manifest_payload, deployment_payload)
+            project_dir = self._prepare_project_directory(request.new_deployment_name)
+            reference_dir = project_dir / "restore-reference"
+            reference_dir.mkdir(parents=True, exist_ok=False)
+            self._write_reference_file(reference_dir / "manifest.json", manifest_payload)
+            self._write_reference_file(reference_dir / "deployment.json", deployment_payload)
 
-        compose_reference_present = any(name.startswith("compose/") for name in archive_members)
-        volume_entries = [name for name in archive_members if name.startswith("volumes/") and not name.endswith("/")]
-        volume_restore_status = "skipped"
-        volume_restore_message = (
-            "Volume restore is not implemented in Stage 12C; only metadata and trusted template rendering were used."
-            if volume_entries
-            else "No restorable named volume payloads were present in the archive."
-        )
+            compose_reference_present = any(name.startswith("compose/") for name in archive_members)
+            volume_entries = [name for name in archive_members if name.startswith("volumes/") and not name.endswith("/")]
+            volume_restore_status = "skipped"
+            volume_restore_message = (
+                "Volume restore is not implemented in Stage 12C; only metadata and trusted template rendering were used."
+                if volume_entries
+                else "No restorable named volume payloads were present in the archive."
+            )
 
-        log_messages = [
-            f"Validated restore artifact {artifact_path}.",
-            f"Using trusted template {template_id} for restored deployment {request.new_deployment_name}.",
-        ]
-        if compose_reference_present:
-            log_messages.append("Backed-up compose content was preserved as reference and was not executed.")
-        if volume_entries:
-            log_messages.append("Named volume payloads were detected but skipped in Stage 12C.")
+            log_messages = [
+                f"Validated restore artifact {artifact_path}.",
+                f"Using trusted template {template_id} for restored deployment {request.new_deployment_name}.",
+            ]
+            if compose_reference_present:
+                log_messages.append("Backed-up compose content was detected in the archive and was not executed.")
+            if volume_entries:
+                log_messages.append("Named volume payloads were detected but skipped in Stage 12C.")
 
-        runtime_result = self.runtime_adapter.deploy_template(template_id, request.new_deployment_name)
-        log_messages.extend(runtime_result.log_messages)
-        working_directory = self._extract_runtime_string(
-            runtime_result.details,
-            "working_directory",
-        )
-        runtime_deployment_id = self._extract_runtime_string(
-            runtime_result.details,
-            "runtime_deployment_id",
-        ) or runtime_result.project_name or request.new_deployment_name
+            runtime_result = self.runtime_adapter.deploy_template(template_id, request.new_deployment_name)
+            log_messages.extend(runtime_result.log_messages)
+            cleanup_performed = False
+            if not runtime_result.success:
+                cleanup_performed = self._cleanup_project_directory(project_dir)
+                if cleanup_performed:
+                    log_messages.append("Cleaned up the staged restore runtime directory after the local restore failure.")
+            working_directory = self._extract_runtime_string(
+                runtime_result.details,
+                "working_directory",
+            )
+            runtime_deployment_id = self._extract_runtime_string(
+                runtime_result.details,
+                "runtime_deployment_id",
+            ) or runtime_result.project_name or request.new_deployment_name
 
-        return RestoreResult(
-            success=runtime_result.success,
-            message=runtime_result.message,
-            status=RESTORE_STATUS_SUCCEEDED if runtime_result.success else RESTORE_STATUS_FAILED,
-            restore_mode=request.restore_mode,
-            backup_run_id=request.backup_run_id,
-            new_deployment_name=request.new_deployment_name,
-            target_agent_id=request.target_agent_id,
-            restored=runtime_result.success,
-            runtime=runtime_result.runtime,
-            target_deployment_status="running" if runtime_result.success else None,
-            template_id=template_id,
-            runtime_deployment_id=runtime_deployment_id,
-            working_directory=working_directory,
-            ports=self._extract_runtime_list(runtime_result.details, "ports"),
-            services=runtime_result.services or [],
-            named_volumes=[],
-            volume_restore_status=volume_restore_status,
-            volume_restore_message=volume_restore_message,
-            details={
-                "artifact_path": str(artifact_path),
-                "artifact_size_bytes": artifact_size,
-                "checksum_verified": checksum_verified,
-                "reference_directory": str(reference_dir),
-                "archive_members": archive_members,
-                "compose_reference_present": compose_reference_present,
-                "volume_entries_detected": len(volume_entries),
-            },
-            log_messages=log_messages,
-        )
+            return RestoreResult(
+                success=runtime_result.success,
+                message=runtime_result.message,
+                status=RESTORE_STATUS_SUCCEEDED if runtime_result.success else RESTORE_STATUS_FAILED,
+                restore_mode=request.restore_mode,
+                backup_run_id=request.backup_run_id,
+                new_deployment_name=request.new_deployment_name,
+                target_agent_id=request.target_agent_id,
+                restored=runtime_result.success,
+                runtime=runtime_result.runtime,
+                target_deployment_status="running" if runtime_result.success else None,
+                template_id=template_id,
+                runtime_deployment_id=runtime_deployment_id,
+                working_directory=working_directory,
+                ports=self._extract_runtime_list(runtime_result.details, "ports"),
+                services=runtime_result.services or [],
+                named_volumes=[],
+                volume_restore_status=volume_restore_status,
+                volume_restore_message=volume_restore_message,
+                details={
+                    "artifact_path": str(artifact_path),
+                    "artifact_size_bytes": artifact_size,
+                    "checksum_verified": checksum_verified,
+                    "reference_directory": str(reference_dir),
+                    "archive_members": archive_members,
+                    "compose_reference_present": compose_reference_present,
+                    "volume_entries_detected": len(volume_entries),
+                    "cleanup_performed": cleanup_performed,
+                },
+                log_messages=log_messages,
+            )
+        except Exception:
+            if project_dir is not None:
+                self._cleanup_project_directory(project_dir)
+            raise
 
     def _validate_artifact_path(self, request: RestoreExecutionContext) -> tuple[Path, int, bool]:
         backup_root = self.backup_root.resolve(strict=False)
@@ -231,6 +244,19 @@ class LocalRestoreExecutor(RestoreExecutor):
 
         project_dir.mkdir(parents=True, exist_ok=False)
         return project_dir
+
+    def _cleanup_project_directory(self, project_dir: Path) -> bool:
+        runtime_root = self.runtime_dir.resolve(strict=False)
+        resolved_project_dir = project_dir.resolve(strict=False)
+        try:
+            resolved_project_dir.relative_to(runtime_root)
+        except ValueError as exc:
+            raise ValueError("Resolved runtime directory escapes the configured runtime root.") from exc
+
+        if not resolved_project_dir.exists():
+            return False
+        shutil.rmtree(resolved_project_dir)
+        return True
 
     @staticmethod
     def _normalize_archive_member_name(name: str) -> str:

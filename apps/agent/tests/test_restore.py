@@ -20,7 +20,7 @@ from forgebox_agent.restore import (
     RestoreValidateRequest,
     validate_restore_deployment_name,
 )
-from forgebox_agent.runtime import DockerComposeRuntimeAdapter
+from forgebox_agent.runtime import DockerComposeRuntimeAdapter, RuntimeActionResult
 
 
 def _make_test_dir(name: str) -> Path:
@@ -341,6 +341,53 @@ def test_local_restore_executor_rejects_symlink_archive_entries() -> None:
         shutil.rmtree(test_dir, ignore_errors=True)
 
 
+def test_local_restore_executor_rejects_hardlink_archive_entries() -> None:
+    test_dir = _make_test_dir("restore-hardlink-entry")
+
+    try:
+        backup_root = test_dir / "backups"
+        runtime_dir = test_dir / "runtime"
+        context = _restore_context(backup_root=backup_root)
+        artifact_path = Path(context.artifact_path)
+        info = tarfile.TarInfo("compose/link")
+        info.type = tarfile.LNKTYPE
+        info.linkname = "compose/docker-compose.yml"
+        _write_restore_archive(artifact_path, context=context, extra_members=[(info, b"")])
+        executor = LocalRestoreExecutor(
+            backup_root=backup_root,
+            runtime_dir=runtime_dir,
+            runtime_adapter=DockerComposeRuntimeAdapter(enabled=True, runtime_dir=runtime_dir),
+        )
+
+        with pytest.raises(ValueError, match="link type"):
+            executor.restore_as_new_deployment(context)
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_restore_executor_rejects_device_archive_entries() -> None:
+    test_dir = _make_test_dir("restore-device-entry")
+
+    try:
+        backup_root = test_dir / "backups"
+        runtime_dir = test_dir / "runtime"
+        context = _restore_context(backup_root=backup_root)
+        artifact_path = Path(context.artifact_path)
+        info = tarfile.TarInfo("compose/device")
+        info.type = tarfile.FIFOTYPE
+        _write_restore_archive(artifact_path, context=context, extra_members=[(info, b"")])
+        executor = LocalRestoreExecutor(
+            backup_root=backup_root,
+            runtime_dir=runtime_dir,
+            runtime_adapter=DockerComposeRuntimeAdapter(enabled=True, runtime_dir=runtime_dir),
+        )
+
+        with pytest.raises(ValueError, match="device type"):
+            executor.restore_as_new_deployment(context)
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
 def test_local_restore_executor_rejects_unknown_template_ids() -> None:
     test_dir = _make_test_dir("restore-unknown-template")
 
@@ -463,5 +510,49 @@ def test_local_restore_executor_rejects_existing_target_runtime_directory() -> N
 
         with pytest.raises(ValueError, match="already exists"):
             executor.restore_as_new_deployment(context)
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_restore_executor_cleans_up_staged_directory_after_runtime_failure() -> None:
+    test_dir = _make_test_dir("restore-runtime-failure")
+
+    try:
+        backup_root = test_dir / "backups"
+        runtime_dir = test_dir / "runtime"
+        context = _restore_context(backup_root=backup_root, new_deployment_name="restore-runtime-failure")
+        artifact_path = Path(context.artifact_path)
+        _write_restore_archive(artifact_path, context=context)
+
+        class FailingRuntimeAdapter:
+            def deploy_template(self, template_id: str, deployment_name: str) -> RuntimeActionResult:
+                return RuntimeActionResult(
+                    success=False,
+                    message="Template deploy failed. bind: address already in use",
+                    runtime="docker_compose",
+                    project_name=deployment_name,
+                    details={
+                        "runtime_deployment_id": deployment_name,
+                        "working_directory": str(runtime_dir / "compose" / deployment_name),
+                    },
+                    log_messages=["stderr: bind: address already in use"],
+                )
+
+        executor = LocalRestoreExecutor(
+            backup_root=backup_root,
+            runtime_dir=runtime_dir,
+            runtime_adapter=FailingRuntimeAdapter(),  # type: ignore[arg-type]
+        )
+
+        result = executor.restore_as_new_deployment(context)
+
+        project_dir = runtime_dir / "compose" / "restore-runtime-failure"
+        assert result.success is False
+        assert result.status == "failed"
+        assert result.restored is False
+        assert result.details["cleanup_performed"] is True
+        assert not project_dir.exists()
+        assert "stderr: bind: address already in use" in result.log_messages
+        assert "Cleaned up the staged restore runtime directory after the local restore failure." in result.log_messages
     finally:
         shutil.rmtree(test_dir, ignore_errors=True)

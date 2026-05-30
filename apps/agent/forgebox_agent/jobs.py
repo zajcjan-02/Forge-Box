@@ -184,6 +184,7 @@ class AgentJobRunner:
         backup_run_job = None
         backup_verify_job = None
         restore_run_job = None
+        restore_completed_locally = False
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
             backup_run_job = BackupCreateRunJobPayload.model_validate(job.payload)
         elif job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
@@ -213,6 +214,7 @@ class AgentJobRunner:
             if restore_run_job is not None:
                 self.client.start_restore_run(identity, str(restore_run_job.restore_run_id), job.id)
                 result = self._execute_restore_run_job(identity, job, restore_run_job)
+                restore_completed_locally = True
                 self.client.complete_restore_run(
                     identity,
                     str(restore_run_job.restore_run_id),
@@ -224,6 +226,12 @@ class AgentJobRunner:
             result = self._execute_job(identity, job)
         except Exception as exc:
             safe_error = sanitize_text(str(exc))
+            if restore_run_job is not None and restore_completed_locally:
+                safe_error = sanitize_text(
+                    "Restore completed locally, but reporting completion to the API failed. "
+                    "Manual reconciliation may be required. "
+                    f"{exc}"
+                )
             if backup_run_job is not None:
                 self.client.fail_backup_run(
                     identity,
