@@ -11,7 +11,7 @@ from forgebox_agent.backup import (
     BackupCreateRunJobPayload,
     BackupExecutionContext,
     BackupResult,
-    BackupVerifyRequest,
+    BackupVerifyRunJobPayload,
     BackupVerifyResult,
     DeploymentBackupExecutor,
     FakeBackupExecutor,
@@ -146,8 +146,11 @@ class AgentJobRunner:
             return job
 
         backup_run_job = None
+        backup_verify_job = None
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
             backup_run_job = BackupCreateRunJobPayload.model_validate(job.payload)
+        elif job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+            backup_verify_job = BackupVerifyRunJobPayload.model_validate(job.payload)
 
         self.client.start_job(identity, job.id)
         self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
@@ -163,6 +166,11 @@ class AgentJobRunner:
                 )
                 return job
 
+            if backup_verify_job is not None:
+                result = self._execute_backup_verification_job(identity, job, backup_verify_job)
+                self.client.complete_job(identity, job.id, result)
+                return job
+
             result = self._execute_job(identity, job)
         except Exception as exc:
             safe_error = sanitize_text(str(exc))
@@ -173,6 +181,8 @@ class AgentJobRunner:
                     job.id,
                     safe_error,
                 )
+            elif backup_verify_job is not None:
+                self.client.fail_job(identity, job.id, safe_error)
             else:
                 self.client.fail_job(identity, job.id, safe_error)
             self.logger.warning("Job %s failed: %s", job.id, safe_error)
@@ -193,18 +203,7 @@ class AgentJobRunner:
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
             raise ValueError("backup.deployment.create must use the Stage 11C backup run flow.")
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
-            request = BackupVerifyRequest.model_validate(job.payload)
-            self.client.append_job_log(
-                identity,
-                job.id,
-                "info",
-                f"Validating backup verification request for {request.artifact_name}",
-            )
-            return self._execute_backup_action(
-                identity,
-                job,
-                self.backup_executor.verify_backup_artifact(request),
-            )
+            raise ValueError("backup.deployment.verify must use the Stage 11D backup run flow.")
         if job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT:
             capabilities = self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
             self.client.append_job_log(
@@ -347,7 +346,7 @@ class AgentJobRunner:
 
     @staticmethod
     def _validate_backup_context_against_job(
-        payload: BackupCreateRunJobPayload,
+        payload: BackupCreateRunJobPayload | BackupVerifyRunJobPayload,
         job: AgentJob,
         context: BackupExecutionContext,
     ) -> None:
@@ -359,6 +358,33 @@ class AgentJobRunner:
             raise RuntimeJobExecutionError("Backup context policy_id does not match the active job.")
         if context.deployment_id != payload.deployment_id:
             raise RuntimeJobExecutionError("Backup context deployment_id does not match the active job.")
+
+    def _execute_backup_verification_job(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        payload: BackupVerifyRunJobPayload,
+    ) -> dict[str, Any]:
+        if self.deployment_backup_executor is None:
+            raise RuntimeJobExecutionError("Backup verification is not configured on this agent.")
+
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Requesting backup context for verification run {payload.backup_run_id}",
+        )
+        context = self.client.get_backup_run_context(identity, str(payload.backup_run_id), job.id)
+        self._validate_backup_context_against_job(payload, job, context)
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Verifying backup artifact {context.artifact_name} for deployment {context.deployment_name}",
+        )
+
+        result = self.deployment_backup_executor.verify_deployment_backup(context)
+        return self._execute_backup_action(identity, job, result)
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

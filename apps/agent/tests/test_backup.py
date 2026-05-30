@@ -1,3 +1,4 @@
+import io
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -13,6 +14,8 @@ from forgebox_agent.backup import (
     BackupArtifactResult,
     BackupCreateRunJobPayload,
     BackupExecutionContext,
+    BackupVerifyResult,
+    BackupVerifyRunJobPayload,
     LocalBackupExecutor,
     safe_join_under_root,
     validate_backup_artifact_name,
@@ -58,6 +61,9 @@ def _backup_context(
     compose_directory: str | None = None,
     scopes: list[str] | None = None,
     named_volumes: list[dict[str, str]] | None = None,
+    artifact_path: str | None = None,
+    size_bytes: int | None = None,
+    checksum_sha256: str | None = None,
 ) -> BackupExecutionContext:
     backup_run_id = uuid4()
     return BackupExecutionContext.model_validate(
@@ -82,6 +88,9 @@ def _backup_context(
             "runtime_deployment_id": deployment_name,
             "compose_directory": compose_directory,
             "named_volumes": named_volumes or [],
+            "artifact_path": artifact_path,
+            "size_bytes": size_bytes,
+            "checksum_sha256": checksum_sha256,
         }
     )
 
@@ -283,6 +292,174 @@ def test_backup_execution_context_rejects_unsafe_named_volume_names() -> None:
         _backup_context(named_volumes=[{"name": "../bad-volume"}])
 
 
+def test_local_backup_executor_verifies_existing_artifact_without_restoring() -> None:
+    test_dir = _make_test_dir("verify-existing")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "verify-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
+        observed_commands: list[list[str]] = []
+
+        def command_runner(args: list[str], timeout_seconds: int) -> BackupCommandResult:
+            observed_commands.append(list(args))
+            return BackupCommandResult(args=list(args), return_code=0, stdout="", stderr="")
+
+        context = _backup_context(deployment_name="verify-demo", compose_directory=str(compose_dir))
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+            command_runner=command_runner,
+        )
+        created = executor.create_deployment_backup(context)
+        verify_context = context.model_copy(
+            update={
+                "job_id": uuid4(),
+                "artifact_path": created.artifact_path,
+                "size_bytes": created.size_bytes,
+                "checksum_sha256": created.checksum_sha256,
+            }
+        )
+
+        verification = executor.verify_deployment_backup(verify_context)
+
+        assert verification.success is True
+        assert verification.verified is True
+        assert verification.status == "verified"
+        assert verification.details["artifact_path"] == created.artifact_path
+        assert verification.details["checksum_sha256"] == created.checksum_sha256
+        assert verification.details["required_members"] == ["deployment.json", "manifest.json"]
+        assert observed_commands == []
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_backup_executor_verify_fails_safely_when_artifact_is_missing() -> None:
+    test_dir = _make_test_dir("verify-missing")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "missing-verify-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
+        context = _backup_context(
+            deployment_name="missing-verify-demo",
+            compose_directory=str(compose_dir),
+        )
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+        created = executor.create_deployment_backup(context)
+        Path(created.artifact_path).unlink()
+        verify_context = context.model_copy(
+            update={
+                "job_id": uuid4(),
+                "artifact_path": created.artifact_path,
+                "size_bytes": created.size_bytes,
+                "checksum_sha256": created.checksum_sha256,
+            }
+        )
+
+        verification = executor.verify_deployment_backup(verify_context)
+
+        assert verification.success is False
+        assert verification.status == "verification_failed"
+        assert verification.message == "Backup artifact file does not exist."
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_backup_executor_verify_fails_on_checksum_mismatch() -> None:
+    test_dir = _make_test_dir("verify-checksum")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "checksum-verify-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
+        context = _backup_context(
+            deployment_name="checksum-verify-demo",
+            compose_directory=str(compose_dir),
+        )
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+        created = executor.create_deployment_backup(context)
+        verify_context = context.model_copy(
+            update={
+                "job_id": uuid4(),
+                "artifact_path": created.artifact_path,
+                "size_bytes": created.size_bytes,
+                "checksum_sha256": "b" * 64,
+            }
+        )
+
+        verification = executor.verify_deployment_backup(verify_context)
+
+        assert verification.success is False
+        assert verification.status == "verification_failed"
+        assert verification.message == "Backup artifact checksum does not match the recorded checksum."
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
+def test_local_backup_executor_verify_fails_on_invalid_manifest() -> None:
+    test_dir = _make_test_dir("verify-invalid-manifest")
+
+    try:
+        runtime_dir = test_dir / "runtime"
+        compose_dir = runtime_dir / "compose" / "invalid-manifest-demo"
+        compose_dir.mkdir(parents=True, exist_ok=True)
+        (compose_dir / "docker-compose.yml").write_text("services:\n  whoami:\n    image: traefik/whoami:v1.10\n")
+        context = _backup_context(
+            deployment_name="invalid-manifest-demo",
+            compose_directory=str(compose_dir),
+        )
+        executor = LocalBackupExecutor(
+            backup_root=test_dir / "backups",
+            runtime_dir=runtime_dir,
+        )
+        created = executor.create_deployment_backup(context)
+        artifact_path = Path(created.artifact_path)
+        with tarfile.open(artifact_path, mode="w:gz") as archive:
+            bad_manifest = b"not-json"
+            manifest_info = tarfile.TarInfo("manifest.json")
+            manifest_info.size = len(bad_manifest)
+            archive.addfile(manifest_info, io.BytesIO(bad_manifest))
+
+            deployment_payload = json.dumps(
+                {
+                    "id": str(context.deployment_id),
+                    "name": context.deployment_name,
+                    "runtime": context.runtime,
+                    "runtime_deployment_id": context.runtime_deployment_id,
+                }
+            ).encode("utf-8")
+            deployment_info = tarfile.TarInfo("deployment.json")
+            deployment_info.size = len(deployment_payload)
+            archive.addfile(deployment_info, io.BytesIO(deployment_payload))
+
+        verify_context = context.model_copy(
+            update={
+                "job_id": uuid4(),
+                "artifact_path": str(artifact_path),
+                "size_bytes": artifact_path.stat().st_size,
+                "checksum_sha256": executor._sha256_for_file(artifact_path),  # noqa: SLF001
+            }
+        )
+
+        verification = executor.verify_deployment_backup(verify_context)
+
+        assert verification.success is False
+        assert verification.status == "verification_failed"
+        assert "could not be verified" in verification.message
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+
 def test_run_backup_command_uses_shell_false(monkeypatch: pytest.MonkeyPatch) -> None:
     observed: dict[str, object] = {}
 
@@ -303,6 +480,229 @@ def test_run_backup_command_uses_shell_false(monkeypatch: pytest.MonkeyPatch) ->
     assert observed["kwargs"]["shell"] is False
     assert observed["kwargs"]["check"] is False
     assert observed["kwargs"]["capture_output"] is True
+
+
+def test_backup_verify_job_payload_rejects_unsafe_fields() -> None:
+    with pytest.raises(ValidationError, match="host_path"):
+        BackupVerifyRunJobPayload.model_validate(
+            {
+                "backup_run_id": str(uuid4()),
+                "policy_id": str(uuid4()),
+                "deployment_id": str(uuid4()),
+                "host_path": "/etc",
+            }
+        )
+
+
+def test_backup_verify_job_runner_completes_using_generic_job_endpoint() -> None:
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+    job_id = str(uuid4())
+    completed_results: list[dict[str, object]] = []
+
+    class StubClient:
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="backup.deployment.verify",
+                payload={
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            completed_results.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            return BackupExecutionContext.model_validate(
+                {
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "job_id": job_id,
+                    "deployment_id": str(deployment_id),
+                    "deployment_name": "verify-runner-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": f"verify-runner-demo-{backup_run_id}.tar.gz",
+                    "artifact_path": f"/var/lib/forgebox-agent/backups/verify-runner-demo/{backup_run_id}/verify-runner-demo-{backup_run_id}.tar.gz",
+                    "size_bytes": 4096,
+                    "checksum_sha256": "a" * 64,
+                    "deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def complete_backup_run(
+            self,
+            identity: AgentIdentity,
+            backup_run_id_raw: str,
+            job_id_raw: str,
+            result: BackupArtifactResult,
+        ):
+            raise AssertionError("complete_backup_run should not be used for verify jobs")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be used for verify jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubExecutor:
+        def create_deployment_backup(self, context: BackupExecutionContext) -> BackupArtifactResult:
+            raise AssertionError("create_deployment_backup should not be called")
+
+        def verify_deployment_backup(self, context: BackupExecutionContext):
+            return BackupVerifyResult(
+                success=True,
+                message="Backup artifact verified.",
+                status="verified",
+                target_type="local_agent_filesystem",
+                scopes=["deployment_metadata"],
+                artifact_name=context.artifact_name,
+                verified=True,
+                details={
+                    "artifact_path": context.artifact_path,
+                    "size_bytes": context.size_bytes,
+                    "checksum_sha256": context.checksum_sha256,
+                },
+                log_messages=["Backup artifact verified."],
+            )
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=StubExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert completed_results == [
+        {
+            "success": True,
+            "message": "Backup artifact verified.",
+            "status": "verified",
+            "target_type": "local_agent_filesystem",
+            "scopes": ["deployment_metadata"],
+            "artifact_name": f"verify-runner-demo-{backup_run_id}.tar.gz",
+            "verified": True,
+            "details": {
+                "artifact_path": f"/var/lib/forgebox-agent/backups/verify-runner-demo/{backup_run_id}/verify-runner-demo-{backup_run_id}.tar.gz",
+                "size_bytes": 4096,
+                "checksum_sha256": "a" * 64,
+            },
+        }
+    ]
+
+
+def test_backup_verify_job_runner_fails_safely() -> None:
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+    job_id = str(uuid4())
+    failed_errors: list[str] = []
+
+    class StubClient:
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="backup.deployment.verify",
+                payload={
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            failed_errors.append(error_message)
+            return {"status": "failed"}
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            return BackupExecutionContext.model_validate(
+                {
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "job_id": job_id,
+                    "deployment_id": str(deployment_id),
+                    "deployment_name": "verify-runner-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": f"verify-runner-demo-{backup_run_id}.tar.gz",
+                    "artifact_path": f"/var/lib/forgebox-agent/backups/verify-runner-demo/{backup_run_id}/verify-runner-demo-{backup_run_id}.tar.gz",
+                    "size_bytes": 4096,
+                    "checksum_sha256": "a" * 64,
+                    "deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def complete_backup_run(
+            self,
+            identity: AgentIdentity,
+            backup_run_id_raw: str,
+            job_id_raw: str,
+            result: BackupArtifactResult,
+        ):
+            raise AssertionError("complete_backup_run should not be used for verify jobs")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be used for verify jobs")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class ExplodingExecutor:
+        def create_deployment_backup(self, context: BackupExecutionContext) -> BackupArtifactResult:
+            raise AssertionError("create_deployment_backup should not be called")
+
+        def verify_deployment_backup(self, context: BackupExecutionContext):
+            raise RuntimeError("fb_agent_secret verification exploded")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=ExplodingExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert failed_errors == ["[redacted-token] verification exploded"]
 
 
 def test_backup_job_runner_completes_with_backup_context_and_artifact_metadata_only() -> None:

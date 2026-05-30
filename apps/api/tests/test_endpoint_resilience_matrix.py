@@ -482,16 +482,22 @@ def _assert_backup_run_list(
     return _assert
 
 
-def _assert_backup_run_job_response(expected_status: str = "queued") -> ResponseAsserter:
+def _assert_backup_run_job_response(
+    expected_status: str = "queued",
+    *,
+    expected_job_type: str = "backup.deployment.create",
+    expect_linked_job_id: bool = True,
+) -> ResponseAsserter:
     def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
         body = response.json()
         assert isinstance(body, dict)
         assert isinstance(body["backup_run"], dict)
         assert isinstance(body["job"], dict)
         assert body["backup_run"]["status"] == expected_status
-        assert body["job"]["type"] == "backup.deployment.create"
+        assert body["job"]["type"] == expected_job_type
         assert set(body["job"]["payload"]) == {"backup_run_id", "policy_id", "deployment_id"}
-        assert body["backup_run"]["job_id"] == body["job"]["id"]
+        if expect_linked_job_id:
+            assert body["backup_run"]["job_id"] == body["job"]["id"]
 
     return _assert
 
@@ -766,6 +772,42 @@ class MatrixContext:
             kwargs["json"] = json
         response = self.client.post(path, **kwargs)
         assert response.status_code == 201
+        return response.json()
+
+    def create_backup_verify_api(self, *, run_id: UUID | str, json: Any = UNSET) -> dict[str, Any]:
+        path = f"/api/v1/backup-runs/{run_id}/verify"
+        kwargs: dict[str, Any] = {}
+        if json is not UNSET:
+            kwargs["json"] = json
+        response = self.client.post(path, **kwargs)
+        assert response.status_code == 201
+        return response.json()
+
+    def complete_backup_run_artifact(
+        self,
+        agent: AgentFixture,
+        deployment: Any,
+        run: Mapping[str, Any],
+        *,
+        size_bytes: int = 4096,
+        checksum_sha256: str = "a" * 64,
+    ) -> dict[str, Any]:
+        response = self.client.post(
+            f"/api/v1/agents/backup-runs/{run['backup_run']['id']}/complete",
+            json={
+                "agent_id": str(agent.id),
+                "agent_token": agent.token,
+                "job_id": run["job"]["id"],
+                "result": {
+                    "message": "Backup archive created.",
+                    "artifact_name": run["backup_run"]["artifact_name"],
+                    "artifact_path": f"/var/lib/forgebox-agent/backups/{deployment.name}/{run['backup_run']['id']}/{run['backup_run']['artifact_name']}",
+                    "size_bytes": size_bytes,
+                    "checksum_sha256": checksum_sha256,
+                },
+            },
+        )
+        assert response.status_code == 200
         return response.json()
 
     def prepare_backup_run(
@@ -4146,6 +4188,132 @@ def _backup_specs() -> list[EndpointSpec]:
                             params={"unexpected": "1"},
                         ),
                     )[3],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/backup-runs/{run_id}/verify",
+            cases=[
+                EndpointCase(
+                    "succeeded_run_no_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.complete_backup_run_artifact(agent_deployment[0], agent_deployment[1], run),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/verify"),
+                    )[6],
+                    _assert_backup_run_job_response(
+                        "verifying",
+                        expected_job_type="backup.deployment.verify",
+                        expect_linked_job_id=False,
+                    ),
+                ),
+                EndpointCase(
+                    "verified_run_empty_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.complete_backup_run_artifact(agent_deployment[0], agent_deployment[1], run),
+                        verify_run := ctx.create_backup_verify_api(run_id=run["backup_run"]["id"]),
+                        ctx.dispatch_job(agent_deployment[0], verify_run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], verify_run["job"]["id"]),
+                        ctx.complete_job(
+                            agent_deployment[0],
+                            verify_run["job"]["id"],
+                            result={
+                                "success": True,
+                                "message": "Backup artifact verified.",
+                                "status": "verified",
+                                "target_type": "local_agent_filesystem",
+                                "scopes": ["deployment_metadata", "deployment_compose_directory"],
+                                "artifact_name": run["backup_run"]["artifact_name"],
+                                "verified": True,
+                                "details": {
+                                    "artifact_path": f"/var/lib/forgebox-agent/backups/{agent_deployment[1].name}/{run['backup_run']['id']}/{run['backup_run']['artifact_name']}",
+                                    "size_bytes": 4096,
+                                    "checksum_sha256": "a" * 64,
+                                },
+                            },
+                        ),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/verify", json={}),
+                    )[10],
+                    _assert_backup_run_job_response(
+                        "verifying",
+                        expected_job_type="backup.deployment.verify",
+                        expect_linked_job_id=False,
+                    ),
+                ),
+                EndpointCase(
+                    "verification_failed_retry_null_body",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.complete_backup_run_artifact(agent_deployment[0], agent_deployment[1], run),
+                        verify_run := ctx.create_backup_verify_api(run_id=run["backup_run"]["id"]),
+                        ctx.dispatch_job(agent_deployment[0], verify_run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], verify_run["job"]["id"]),
+                        ctx.fail_job(
+                            agent_deployment[0],
+                            verify_run["job"]["id"],
+                            error_message="verification failed",
+                        ),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/verify", json=None),
+                    )[10],
+                    _assert_backup_run_job_response(
+                        "verifying",
+                        expected_job_type="backup.deployment.verify",
+                        expect_linked_job_id=False,
+                    ),
+                ),
+                EndpointCase(
+                    "invalid_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/backup-runs/{run_id}/verify")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent_deployment := ctx.create_template_deployment(
+                            status="pending",
+                            name=ctx.unique("backup"),
+                        ),
+                        policy := ctx.create_backup_policy_api(deployment_id=agent_deployment[1].id),
+                        run := ctx.create_backup_run_api(policy_id=policy["id"]),
+                        ctx.dispatch_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.start_job(agent_deployment[0], run["job"]["id"]),
+                        ctx.complete_backup_run_artifact(agent_deployment[0], agent_deployment[1], run),
+                        _request(f"/api/v1/backup-runs/{run['backup_run']['id']}/verify", json={"path": "/etc"}),
+                    )[6],
                     _assert_bad_request,
                 ),
             ],

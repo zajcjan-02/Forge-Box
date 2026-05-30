@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { href: "/agents", label: "Agents" },
   { href: "/jobs", label: "Jobs" },
   { href: "/deployments", label: "Deployments" },
+  { href: "/backup-policies", label: "Backups" },
   { href: "/gateway/routes", label: "Gateway" },
 ];
 
@@ -31,11 +32,11 @@ export function AppShell({ children }: AppShellProps) {
                 ForgeBox
               </Link>
               <p className="max-w-xs text-sm text-slate-400">
-                Developer infrastructure dashboard for templates, nodes, agents, jobs, and deployments.
+                Developer infrastructure dashboard for templates, nodes, agents, jobs, deployments, and backups.
               </p>
             </div>
             <div className="flex gap-2 lg:flex-col lg:items-start">
-              <Badge variant="accent">Stage 10</Badge>
+              <Badge variant="accent">Stage 11</Badge>
               <Badge variant="neutral">Local Dev</Badge>
             </div>
           </div>
@@ -59,7 +60,7 @@ export function AppShell({ children }: AppShellProps) {
                   Infrastructure View
                 </p>
                 <p className="text-sm text-slate-400">
-                  Local control plane for templates, deployments, gateway routes, nodes, agents, and jobs.
+                  Local control plane for templates, deployments, backups, gateway routes, nodes, agents, and jobs.
                 </p>
               </div>
               <div className="flex gap-2">

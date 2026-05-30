@@ -6,6 +6,8 @@ const apiMocks = vi.hoisted(() => ({
   getDeploymentEvents: vi.fn(),
   getDeploymentJobs: vi.fn(),
   getGatewayRoutes: vi.fn(),
+  getBackupPolicies: vi.fn(),
+  getBackupRuns: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -13,6 +15,8 @@ vi.mock("../lib/api", () => ({
   getDeploymentEvents: apiMocks.getDeploymentEvents,
   getDeploymentJobs: apiMocks.getDeploymentJobs,
   getGatewayRoutes: apiMocks.getGatewayRoutes,
+  getBackupPolicies: apiMocks.getBackupPolicies,
+  getBackupRuns: apiMocks.getBackupRuns,
   getDeployments: vi.fn(async () => []),
   getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
@@ -25,6 +29,12 @@ vi.mock("../lib/api", () => ({
   getLatestNodeMetrics: vi.fn(async () => null),
   getRecentNodeMetrics: vi.fn(async () => []),
   fetchSystemInfo: vi.fn(async () => null),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    refresh: vi.fn(),
+  }),
 }));
 
 vi.mock("../components/runtime-action-buttons", () => ({
@@ -47,6 +57,8 @@ describe("DeploymentDetailPage", () => {
     apiMocks.getDeploymentEvents.mockReset();
     apiMocks.getDeploymentJobs.mockReset();
     apiMocks.getGatewayRoutes.mockReset();
+    apiMocks.getBackupPolicies.mockReset();
+    apiMocks.getBackupRuns.mockReset();
   });
 
   it("renders overview, gateway routes, events, linked jobs, and lifecycle actions", async () => {
@@ -114,6 +126,42 @@ describe("DeploymentDetailPage", () => {
         removed_at: null,
       },
     ]);
+    apiMocks.getBackupPolicies.mockResolvedValue([
+      {
+        id: "policy-1",
+        deployment_id: "deployment-1",
+        agent_id: "agent-1",
+        node_id: "node-1",
+        name: "whoami-manual",
+        target_type: "local_agent_filesystem",
+        target_config: { backup_root: "default" },
+        scopes: ["deployment_metadata", "deployment_compose_directory"],
+        enabled: true,
+        created_at: "2026-05-23T10:06:00Z",
+        updated_at: "2026-05-23T10:06:00Z",
+      },
+    ]);
+    apiMocks.getBackupRuns.mockResolvedValue([
+      {
+        id: "run-1",
+        policy_id: "policy-1",
+        deployment_id: "deployment-1",
+        agent_id: "agent-1",
+        node_id: "node-1",
+        job_id: "job-2",
+        status: "verified",
+        artifact_name: "forgebox-smoke-app-run-1.tar.gz",
+        artifact_path: "/var/lib/forgebox-agent/backups/forgebox-smoke-app/run-1/forgebox-smoke-app-run-1.tar.gz",
+        size_bytes: 4096,
+        checksum_sha256: "a".repeat(64),
+        started_at: "2026-05-23T10:06:00Z",
+        completed_at: "2026-05-23T10:07:00Z",
+        created_at: "2026-05-23T10:06:00Z",
+        updated_at: "2026-05-23T10:07:00Z",
+        error_message: null,
+        metadata: {},
+      },
+    ]);
 
     const page = await DeploymentDetailPage({
       params: Promise.resolve({ id: "deployment-1" }),
@@ -129,6 +177,11 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getByRole("heading", { name: "Gateway Routes" })).toBeInTheDocument();
     expect(screen.getByText("whoami-demo")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "http://localhost:8080/apps/whoami-demo" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Backups" })).toBeInTheDocument();
+    expect(screen.getByText("whoami-manual")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run manual backup" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Recent Backup Runs" })).toBeInTheDocument();
+    expect(screen.getByText("forgebox-smoke-app-run-1.tar.gz")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Linked Jobs" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "runtime.compose.refresh_deployment" })[0]).toHaveAttribute(
       "href",
@@ -165,6 +218,8 @@ describe("DeploymentDetailPage", () => {
     apiMocks.getDeploymentEvents.mockResolvedValue([]);
     apiMocks.getDeploymentJobs.mockResolvedValue([]);
     apiMocks.getGatewayRoutes.mockResolvedValue([]);
+    apiMocks.getBackupPolicies.mockResolvedValue([]);
+    apiMocks.getBackupRuns.mockResolvedValue([]);
 
     const page = await DeploymentDetailPage({
       params: Promise.resolve({ id: "deployment-2" }),
@@ -176,6 +231,8 @@ describe("DeploymentDetailPage", () => {
       screen.getByText("Removed deployments cannot be started unless redeploy is implemented later."),
     ).toBeInTheDocument();
     expect(screen.getByText("No gateway route configured.")).toBeInTheDocument();
+    expect(screen.getByText("No backup policies configured.")).toBeInTheDocument();
+    expect(screen.getByText("No backup runs recorded.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
     expect(screen.getByText("Template ID: whoami")).toBeInTheDocument();
   });

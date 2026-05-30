@@ -32,6 +32,7 @@ from forgebox_agent.backup.types import (
     BackupRequest,
     BackupResult,
     BackupVerifyRequest,
+    BackupVerifyRunJobPayload,
     BackupVerifyResult,
 )
 
@@ -52,6 +53,7 @@ __all__ = [
     "BackupRequest",
     "BackupResult",
     "BackupVerifyRequest",
+    "BackupVerifyRunJobPayload",
     "BackupVerifyResult",
     "DeploymentBackupExecutor",
     "FAKE_BACKUP_CREATE_MESSAGE",

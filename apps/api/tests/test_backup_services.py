@@ -10,6 +10,7 @@ from app.services.app_templates import create_template_deployment_job
 from app.services.backup_exceptions import BackupValidationError
 from app.services.backups import (
     create_backup_policy,
+    create_backup_verification_job,
     create_manual_backup_run,
     get_backup_run,
     get_backup_run_events,
@@ -75,6 +76,45 @@ def _dispatch_job_by_id(db_session: Session, *, agent_id: UUID, agent_token: str
         if dispatched.id == job_id:
             return
     raise AssertionError(f"Job {job_id} was not dispatched for agent {agent_id}.")
+
+
+def _mark_backup_run_succeeded(
+    db_session: Session,
+    *,
+    agent: Agent,
+    agent_token: str,
+    deployment_name: str = "verified-demo",
+) -> tuple[object, object, object]:
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name=deployment_name,
+    )
+    policy = create_backup_policy(
+        db_session,
+        deployment_id=deployment.id,
+        name=f"{deployment_name}-policy",
+        target_type="local_agent_filesystem",
+        scopes=["deployment_metadata", "deployment_compose_directory"],
+    )
+    backup_run, job = create_manual_backup_run(db_session, policy_id=policy.id)
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=agent_token, job_id=job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=agent_token, job_id=job.id)
+    complete_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=agent_token,
+        job_id=job.id,
+        result={
+            "message": "Backup archive created.",
+            "artifact_name": backup_run.artifact_name,
+            "artifact_path": f"/var/lib/forgebox-agent/backups/{deployment.name}/{backup_run.id}/{backup_run.artifact_name}",
+            "size_bytes": 4096,
+            "checksum_sha256": "a" * 64,
+        },
+    )
+    return deployment, policy, get_backup_run(db_session, backup_run.id)
 
 
 def test_create_backup_policy_persists_defaults_and_links_agent_and_node(
@@ -459,3 +499,154 @@ def test_backup_job_cancel_and_reject_sync_run_state(
     assert any(event.event_type == "error" for event in rejected_events)
     assert "fb_join_secret" not in str(rejected.metadata_json)
     assert "fb_join_secret" not in str(rejected_events)
+
+
+def test_create_backup_verification_job_queues_verify_job_and_marks_run_verifying(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-agent")
+    deployment, policy, succeeded_run = _mark_backup_run_succeeded(
+        db_session,
+        agent=agent,
+        agent_token=token,
+    )
+
+    assert succeeded_run is not None
+    verified_run, verify_job = create_backup_verification_job(db_session, run_id=succeeded_run.id)
+    events = get_backup_run_events(db_session, succeeded_run.id)
+
+    assert verified_run.status == "verifying"
+    assert verify_job.type == "backup.deployment.verify"
+    assert verify_job.payload_json == {
+        "backup_run_id": str(succeeded_run.id),
+        "policy_id": str(policy.id),
+        "deployment_id": str(deployment.id),
+    }
+    assert verified_run.metadata_json["last_verification_job_id"] == str(verify_job.id)
+    assert [event.event_type for event in events][-2:] == ["status_changed", "job_created"]
+
+
+def test_create_backup_verification_job_rejects_failed_or_missing_artifact_runs(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-reject-agent")
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="verify-reject-demo",
+    )
+    policy = create_backup_policy(
+        db_session,
+        deployment_id=deployment.id,
+        name="verify-reject-policy",
+        target_type="local_agent_filesystem",
+        scopes=["deployment_metadata"],
+    )
+    failed_run, failed_job = create_manual_backup_run(db_session, policy_id=policy.id)
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=failed_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=failed_job.id)
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=failed_job.id,
+        error_message="backup failed",
+    )
+
+    _, _, succeeded_run = _mark_backup_run_succeeded(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        deployment_name="verify-no-artifact-demo",
+    )
+    assert succeeded_run is not None
+    succeeded_run.artifact_path = None
+    succeeded_run.checksum_sha256 = None
+    db_session.commit()
+
+    with pytest.raises(BackupValidationError, match="completed backup runs with artifacts"):
+        create_backup_verification_job(db_session, run_id=failed_run.id)
+
+    with pytest.raises(BackupValidationError, match="verifiable artifact"):
+        create_backup_verification_job(db_session, run_id=succeeded_run.id)
+
+
+def test_backup_verify_job_completion_updates_run_to_verified(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-success-agent")
+    _, _, succeeded_run = _mark_backup_run_succeeded(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        deployment_name="verify-success-demo",
+    )
+    assert succeeded_run is not None
+
+    verifying_run, verify_job = create_backup_verification_job(db_session, run_id=succeeded_run.id)
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=verify_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=verify_job.id)
+    complete_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=verify_job.id,
+        result={
+            "success": True,
+            "message": "Backup artifact verified.",
+            "status": "verified",
+            "target_type": "local_agent_filesystem",
+            "scopes": ["deployment_metadata", "deployment_compose_directory"],
+            "artifact_name": verifying_run.artifact_name,
+            "verified": True,
+            "details": {
+                "artifact_path": verifying_run.artifact_path,
+                "size_bytes": verifying_run.size_bytes,
+                "checksum_sha256": verifying_run.checksum_sha256,
+                "required_members": ["deployment.json", "manifest.json"],
+            },
+        },
+    )
+
+    updated_run = get_backup_run(db_session, verifying_run.id)
+    events = get_backup_run_events(db_session, verifying_run.id)
+
+    assert updated_run is not None
+    assert updated_run.status == "verified"
+    assert updated_run.error_message is None
+    assert updated_run.metadata_json["last_verification_result"]["verified"] is True
+    assert [event.event_type for event in events][-2:] == ["runtime_reported", "status_changed"]
+
+
+def test_backup_verify_job_failure_updates_run_to_verification_failed(
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-fail-agent")
+    _, _, succeeded_run = _mark_backup_run_succeeded(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        deployment_name="verify-fail-demo",
+    )
+    assert succeeded_run is not None
+
+    verifying_run, verify_job = create_backup_verification_job(db_session, run_id=succeeded_run.id)
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=verify_job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=verify_job.id)
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=verify_job.id,
+        error_message="fb_agent_secret verification failed",
+    )
+
+    updated_run = get_backup_run(db_session, verifying_run.id)
+    events = get_backup_run_events(db_session, verifying_run.id)
+
+    assert updated_run is not None
+    assert updated_run.status == "verification_failed"
+    assert updated_run.error_message == "[redacted-token] verification failed"
+    assert updated_run.metadata_json["last_verification_error"] == "[redacted-token] verification failed"
+    assert any(event.event_type == "error" for event in events)

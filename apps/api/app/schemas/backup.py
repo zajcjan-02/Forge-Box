@@ -396,6 +396,9 @@ class AgentBackupRunContextRead(BaseModel):
     target_type: AcceptedBackupTargetTypeValue
     scopes: list[BackupScopeValue] = Field(default_factory=list)
     artifact_name: str
+    artifact_path: str | None = None
+    size_bytes: int | None = None
+    checksum_sha256: str | None = None
     deployment_metadata: dict[str, Any] = Field(default_factory=dict)
     runtime: str | None = None
     runtime_deployment_id: str | None = None
@@ -428,13 +431,23 @@ class AgentBackupRunContextRead(BaseModel):
             return sanitize_json_mapping(value)
         return value
 
-    @field_validator("runtime", "runtime_deployment_id", "compose_directory", mode="before")
+    @field_validator("artifact_path", "runtime", "runtime_deployment_id", "compose_directory", mode="before")
     @classmethod
     def _sanitize_optional_strings(cls, value: Any) -> Any:
         if isinstance(value, str):
             candidate = sanitize_text(value)
             return candidate or None
         return value
+
+    @field_validator("checksum_sha256")
+    @classmethod
+    def _validate_optional_checksum_sha256(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        candidate = value.strip().lower()
+        if len(candidate) != 64 or any(ch not in "0123456789abcdef" for ch in candidate):
+            raise ValueError("checksum_sha256 must be a 64-character lowercase hex string.")
+        return candidate
 
 
 class _BaseBackupJobRequest(BaseModel):
@@ -526,5 +539,29 @@ class BackupCreateRunJobPayload(BaseModel):
         unknown_keys = sorted(set(value) - ALLOWED_BACKUP_RUN_JOB_KEYS)
         if unknown_keys:
             raise ValueError(f"backup.deployment.create payload field '{unknown_keys[0]}' is not allowed.")
+
+        return value
+
+
+class BackupVerifyRunJobPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backup_run_id: UUID
+    policy_id: UUID
+    deployment_id: UUID
+
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_shape(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            raise ValueError("Backup job payload must be a JSON object.")
+
+        blocked_keys = sorted(BLOCKED_BACKUP_PAYLOAD_KEYS.intersection(value))
+        if blocked_keys:
+            raise ValueError(f"backup.deployment.verify payload field '{blocked_keys[0]}' is not allowed.")
+
+        unknown_keys = sorted(set(value) - ALLOWED_BACKUP_RUN_JOB_KEYS)
+        if unknown_keys:
+            raise ValueError(f"backup.deployment.verify payload field '{unknown_keys[0]}' is not allowed.")
 
         return value

@@ -2,7 +2,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.schemas.backup import BackupCreateRequest, BackupCreateRunJobPayload, BackupVerifyRequest
+from app.schemas.backup import (
+    BackupCreateRequest,
+    BackupCreateRunJobPayload,
+    BackupVerifyRunJobPayload,
+)
 from app.core.security import sanitize_text
 from app.templates.rules import validate_template_deployment_name
 from app.services.job_constants import (
@@ -95,7 +99,7 @@ def validate_backup_job_payload(job_type: str, payload: dict[str, Any]) -> None:
 
     if job_type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
         try:
-            BackupVerifyRequest.model_validate(payload)
+            BackupVerifyRunJobPayload.model_validate(payload)
             return
         except ValidationError as exc:
             raise JobValidationError(exc.errors()[0]["msg"]) from exc

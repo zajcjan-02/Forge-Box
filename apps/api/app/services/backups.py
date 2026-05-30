@@ -24,9 +24,13 @@ from app.services.backup_constants import (
     BACKUP_STATUS_QUEUED,
     BACKUP_STATUS_RUNNING,
     BACKUP_STATUS_SUCCEEDED,
+    BACKUP_STATUS_VERIFIED,
+    BACKUP_STATUS_VERIFICATION_FAILED,
+    BACKUP_STATUS_VERIFYING,
     DEFAULT_BACKUP_POLICIES_LIMIT,
     DEFAULT_BACKUP_RUNS_LIMIT,
     JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
+    JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
 )
 from app.services.backup_exceptions import BackupConflictError, BackupNotFoundError, BackupValidationError
 from app.services.backup_rules import (
@@ -77,6 +81,18 @@ def _get_backup_run_or_raise(db: Session, run_id: UUID) -> BackupRun:
 
 
 def _get_backup_run_for_job(db: Session, job_id: UUID) -> BackupRun | None:
+    job = db.scalar(select(Job).where(Job.id == job_id))
+    if job is None:
+        return None
+
+    payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    raw_backup_run_id = payload.get("backup_run_id")
+    if isinstance(raw_backup_run_id, str):
+        try:
+            return db.scalar(_base_backup_run_query().where(BackupRun.id == UUID(raw_backup_run_id)))
+        except ValueError:
+            return None
+
     return db.scalar(_base_backup_run_query().where(BackupRun.job_id == job_id))
 
 
@@ -187,19 +203,29 @@ def _get_linked_backup_job_for_run(
     agent_id: UUID,
     job_id: UUID,
 ) -> Job:
-    if run.job_id is None or run.job_id != job_id:
-        raise BackupValidationError("backup_run_id must match the linked backup job.")
-
     job = db.scalar(select(Job).where(Job.id == job_id))
     if job is None:
         raise BackupValidationError("Linked backup job not found.")
     if job.agent_id != agent_id:
         raise JobAccessError("Backup job does not belong to the authenticated agent.")
-    if job.type != JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
-        raise BackupValidationError("Linked job must be a backup.deployment.create job.")
+    if job.type not in {JOB_TYPE_BACKUP_DEPLOYMENT_CREATE, JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY}:
+        raise BackupValidationError("Linked job must be a backup deployment job.")
     if job.deployment_id != run.deployment_id:
         raise BackupValidationError("Linked backup job must match the backup deployment.")
+    payload = job.payload_json if isinstance(job.payload_json, dict) else {}
+    if str(payload.get("backup_run_id", "")).strip() != str(run.id):
+        raise BackupValidationError("backup_run_id must match the linked backup job.")
+    if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE and (run.job_id is None or run.job_id != job_id):
+        raise BackupValidationError("backup_run_id must match the linked backup job.")
     return job
+
+
+def _build_backup_job_payload(run: BackupRun) -> dict[str, str]:
+    return {
+        "backup_run_id": str(run.id),
+        "policy_id": str(run.policy_id),
+        "deployment_id": str(run.deployment_id),
+    }
 
 
 def list_backup_policies(
@@ -398,16 +424,11 @@ def create_manual_backup_run(
         created_at=now,
     )
 
-    payload = {
-        "backup_run_id": str(run.id),
-        "policy_id": str(policy.id),
-        "deployment_id": str(deployment.id),
-    }
     job = create_job(
         db,
         agent_id=deployment.agent_id,
         job_type=JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
-        payload=payload,
+        payload=_build_backup_job_payload(run),
         deployment_id=deployment.id,
     )
 
@@ -430,6 +451,80 @@ def create_manual_backup_run(
     return _get_backup_run_or_raise(db, persisted_run.id), job
 
 
+def create_backup_verification_job(
+    db: Session,
+    *,
+    run_id: UUID,
+) -> tuple[BackupRun, Job]:
+    run = _get_backup_run_or_raise(db, run_id)
+
+    if run.status == BACKUP_STATUS_VERIFYING:
+        raise BackupConflictError("Backup verification is already in progress for this run.")
+    if run.status not in {
+        BACKUP_STATUS_SUCCEEDED,
+        BACKUP_STATUS_VERIFIED,
+        BACKUP_STATUS_VERIFICATION_FAILED,
+    }:
+        raise BackupValidationError("Only completed backup runs with artifacts can be verified.")
+    if run.artifact_path is None or run.checksum_sha256 is None:
+        raise BackupValidationError("Backup run does not have a verifiable artifact.")
+
+    now = _utc_now()
+    run.status = BACKUP_STATUS_VERIFYING
+    run.updated_at = now
+    run.error_message = None
+    run.metadata_json = {
+        **(run.metadata_json or {}),
+        **sanitize_json_mapping(
+            {
+                "last_verification_requested_at": now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+    }
+    add_backup_event(
+        db,
+        run.id,
+        "info",
+        BACKUP_EVENT_TYPE_STATUS_CHANGED,
+        f"Backup run status changed to {BACKUP_STATUS_VERIFYING}",
+        metadata={"status": BACKUP_STATUS_VERIFYING},
+        created_at=now,
+    )
+
+    job = create_job(
+        db,
+        agent_id=run.agent_id,
+        job_type=JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
+        payload=_build_backup_job_payload(run),
+        deployment_id=run.deployment_id,
+    )
+
+    persisted_run = _get_backup_run_or_raise(db, run.id)
+    persisted_run.metadata_json = {
+        **(persisted_run.metadata_json or {}),
+        **sanitize_json_mapping(
+            {
+                "last_verification_job_id": str(job.id),
+            }
+        ),
+    }
+    add_backup_event(
+        db,
+        persisted_run.id,
+        "info",
+        BACKUP_EVENT_TYPE_JOB_CREATED,
+        f"Queued backup job {job.type}",
+        metadata={
+            "job_id": str(job.id),
+            "job_type": job.type,
+            "job_status": job.status,
+        },
+        created_at=now + timedelta(microseconds=1),
+    )
+    db.commit()
+    return _get_backup_run_or_raise(db, persisted_run.id), job
+
+
 def get_agent_backup_run_context(
     db: Session,
     *,
@@ -444,9 +539,18 @@ def get_agent_backup_run_context(
         agent_token=agent_token,
         backup_run_id=backup_run_id,
     )
+    job = _get_linked_backup_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
     policy = _get_backup_policy_or_raise(db, run.policy_id)
-    deployment = _get_deployment_for_backup(db, run.deployment_id)
-    _get_linked_backup_job_for_run(db, run=run, agent_id=agent_id, job_id=job_id)
+    if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
+        deployment = _get_deployment_for_backup(db, run.deployment_id)
+        compose_directory = _resolve_compose_directory(deployment)
+        named_volumes = _resolve_named_volumes(deployment)
+    else:
+        deployment = get_deployment(db, run.deployment_id)
+        if deployment is None:
+            raise DeploymentNotFoundError("Deployment not found.")
+        compose_directory = None
+        named_volumes = []
 
     if policy.deployment_id != deployment.id or policy.agent_id != run.agent_id or policy.node_id != run.node_id:
         raise BackupValidationError("Backup run must match the linked deployment and policy.")
@@ -460,11 +564,14 @@ def get_agent_backup_run_context(
         "target_type": policy.target_type,
         "scopes": list(policy.scopes_json or []),
         "artifact_name": run.artifact_name,
+        "artifact_path": run.artifact_path,
+        "size_bytes": run.size_bytes,
+        "checksum_sha256": run.checksum_sha256,
         "deployment_metadata": sanitize_json_mapping(deployment.metadata_json),
         "runtime": _sanitize_optional_text(deployment.runtime),
         "runtime_deployment_id": _sanitize_optional_text(deployment.runtime_deployment_id),
-        "compose_directory": _resolve_compose_directory(deployment),
-        "named_volumes": _resolve_named_volumes(deployment),
+        "compose_directory": compose_directory,
+        "named_volumes": named_volumes,
     }
 
 
@@ -534,6 +641,36 @@ def mark_backup_run_running(db: Session, backup_run_id: UUID) -> BackupRun:
         BACKUP_EVENT_TYPE_STATUS_CHANGED,
         f"Backup run status changed to {BACKUP_STATUS_RUNNING}",
         metadata={"status": BACKUP_STATUS_RUNNING},
+        created_at=now,
+    )
+    db.commit()
+    return _get_backup_run_or_raise(db, run.id)
+
+
+def mark_backup_run_verifying(db: Session, backup_run_id: UUID) -> BackupRun:
+    run = _get_backup_run_or_raise(db, backup_run_id)
+    if run.status == BACKUP_STATUS_VERIFYING:
+        return run
+
+    now = _utc_now()
+    run.status = BACKUP_STATUS_VERIFYING
+    run.updated_at = now
+    run.error_message = None
+    run.metadata_json = {
+        **(run.metadata_json or {}),
+        **sanitize_json_mapping(
+            {
+                "last_verification_started_at": now.isoformat().replace("+00:00", "Z"),
+            }
+        ),
+    }
+    add_backup_event(
+        db,
+        run.id,
+        "info",
+        BACKUP_EVENT_TYPE_STATUS_CHANGED,
+        f"Backup run status changed to {BACKUP_STATUS_VERIFYING}",
+        metadata={"status": BACKUP_STATUS_VERIFYING},
         created_at=now,
     )
     db.commit()
@@ -629,6 +766,82 @@ def mark_backup_run_failed(
     return _get_backup_run_or_raise(db, run.id)
 
 
+def mark_backup_run_verified(
+    db: Session,
+    backup_run_id: UUID,
+    *,
+    result: dict[str, object] | None = None,
+) -> BackupRun:
+    run = _get_backup_run_or_raise(db, backup_run_id)
+    now = _utc_now()
+    sanitized_result = sanitize_json_mapping(result)
+    run.status = BACKUP_STATUS_VERIFIED
+    run.updated_at = now
+    run.error_message = None
+    run.metadata_json = {
+        **(run.metadata_json or {}),
+        **sanitize_json_mapping({"last_verification_result": sanitized_result}),
+    }
+    add_backup_event(
+        db,
+        run.id,
+        "info",
+        BACKUP_EVENT_TYPE_RUNTIME_REPORTED,
+        str(sanitized_result.get("message", "Backup artifact verified")),
+        metadata={"result": sanitized_result},
+        created_at=now,
+    )
+    add_backup_event(
+        db,
+        run.id,
+        "info",
+        BACKUP_EVENT_TYPE_STATUS_CHANGED,
+        f"Backup run status changed to {BACKUP_STATUS_VERIFIED}",
+        metadata={"status": BACKUP_STATUS_VERIFIED},
+        created_at=now + timedelta(microseconds=1),
+    )
+    db.commit()
+    return _get_backup_run_or_raise(db, run.id)
+
+
+def mark_backup_run_verification_failed(
+    db: Session,
+    backup_run_id: UUID,
+    *,
+    error_message: str,
+) -> BackupRun:
+    run = _get_backup_run_or_raise(db, backup_run_id)
+    now = _utc_now()
+    sanitized_error = sanitize_text(error_message)
+    run.status = BACKUP_STATUS_VERIFICATION_FAILED
+    run.updated_at = now
+    run.error_message = sanitized_error
+    run.metadata_json = {
+        **(run.metadata_json or {}),
+        **sanitize_json_mapping({"last_verification_error": sanitized_error}),
+    }
+    add_backup_event(
+        db,
+        run.id,
+        "error",
+        BACKUP_EVENT_TYPE_ERROR,
+        sanitized_error,
+        metadata={"error_message": sanitized_error},
+        created_at=now,
+    )
+    add_backup_event(
+        db,
+        run.id,
+        "error",
+        BACKUP_EVENT_TYPE_STATUS_CHANGED,
+        f"Backup run status changed to {BACKUP_STATUS_VERIFICATION_FAILED}",
+        metadata={"status": BACKUP_STATUS_VERIFICATION_FAILED},
+        created_at=now + timedelta(microseconds=1),
+    )
+    db.commit()
+    return _get_backup_run_or_raise(db, run.id)
+
+
 def mark_backup_run_cancelled(
     db: Session,
     backup_run_id: UUID,
@@ -655,6 +868,8 @@ def sync_backup_job_started(db: Session, job: Job) -> BackupRun | None:
     run = _get_backup_run_for_job(db, job.id)
     if run is None:
         return None
+    if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+        return mark_backup_run_verifying(db, run.id)
     return mark_backup_run_running(db, run.id)
 
 
@@ -670,8 +885,12 @@ def sync_backup_job_terminal_state(
     if run is None:
         return None
     if succeeded:
+        if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+            return mark_backup_run_verified(db, run.id, result=result)
         return mark_backup_run_succeeded(db, run.id, result=result)
     if error_message is not None:
+        if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+            return mark_backup_run_verification_failed(db, run.id, error_message=error_message)
         return mark_backup_run_failed(db, run.id, error_message=error_message)
     return None
 
@@ -680,6 +899,8 @@ def sync_backup_job_cancelled(db: Session, job: Job) -> BackupRun | None:
     run = _get_backup_run_for_job(db, job.id)
     if run is None:
         return None
+    if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+        return mark_backup_run_verification_failed(db, run.id, error_message="Backup verification job cancelled.")
     return mark_backup_run_cancelled(db, run.id)
 
 
@@ -687,4 +908,6 @@ def sync_backup_job_rejected(db: Session, job: Job, reason: str) -> BackupRun | 
     run = _get_backup_run_for_job(db, job.id)
     if run is None:
         return None
+    if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
+        return mark_backup_run_verification_failed(db, run.id, error_message=reason)
     return mark_backup_run_failed(db, run.id, error_message=reason)

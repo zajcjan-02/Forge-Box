@@ -19,6 +19,7 @@ from app.services.backups import (
     DEFAULT_BACKUP_POLICIES_LIMIT,
     DEFAULT_BACKUP_RUNS_LIMIT,
     create_backup_policy,
+    create_backup_verification_job,
     create_manual_backup_run,
     get_backup_policy,
     get_backup_run,
@@ -151,5 +152,26 @@ def get_backup_run_events_endpoint(
 ) -> list[BackupEventRead]:
     try:
         return get_backup_run_events(db, run_id)
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post(
+    "/backup-runs/{run_id}/verify",
+    response_model=BackupRunJobResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def verify_backup_run_endpoint(
+    run_id: UUID,
+    db: Annotated[Session, Depends(get_db_session)],
+    payload: BackupRunCreateRequest | None = Body(default=None),
+) -> BackupRunJobResponse:
+    del payload
+    try:
+        backup_run, job = create_backup_verification_job(db, run_id=run_id)
+        return BackupRunJobResponse(
+            backup_run=BackupRunRead.model_validate(backup_run),
+            job=job,
+        )
     except Exception as exc:
         raise_job_api_error(exc)

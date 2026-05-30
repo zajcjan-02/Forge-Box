@@ -13,14 +13,17 @@ from forgebox_agent.backup.safety import (
     BACKUP_SCOPE_DEPLOYMENT_COMPOSE_DIRECTORY,
     BACKUP_SCOPE_DEPLOYMENT_METADATA,
     BACKUP_SCOPE_DEPLOYMENT_NAMED_VOLUMES,
+    BACKUP_STATUS_VERIFICATION_FAILED,
+    BACKUP_STATUS_VERIFIED,
     safe_join_under_root,
     validate_docker_named_volume_name,
 )
-from forgebox_agent.backup.types import BackupArtifactResult, BackupExecutionContext
+from forgebox_agent.backup.types import BackupArtifactResult, BackupExecutionContext, BackupVerifyResult
 
 BACKUP_ARCHIVE_FORMAT_VERSION = "1"
 BACKUP_VOLUME_EXPORT_IMAGE = "alpine:3.20"
 BACKUP_COMMAND_TIMEOUT_SECONDS = 60
+REQUIRED_BACKUP_ARCHIVE_MEMBERS = ("deployment.json", "manifest.json")
 
 
 @dataclass
@@ -234,6 +237,139 @@ class LocalBackupExecutor(DeploymentBackupExecutor):
             log_messages=log_messages,
         )
 
+    def verify_deployment_backup(self, context: BackupExecutionContext) -> BackupVerifyResult:
+        backup_root = self.backup_root.resolve(strict=False)
+        expected_artifact_path = safe_join_under_root(
+            backup_root,
+            context.deployment_name,
+            str(context.backup_run_id),
+            context.artifact_name,
+        )
+        artifact_path_value = context.artifact_path
+        checksum_sha256 = context.checksum_sha256
+
+        if artifact_path_value is None:
+            return self._verification_failure(
+                context,
+                "Backup context did not include artifact_path.",
+                [f"Verification aborted for {context.artifact_name}: missing artifact_path in context."],
+            )
+        if checksum_sha256 is None:
+            return self._verification_failure(
+                context,
+                "Backup context did not include checksum_sha256.",
+                [f"Verification aborted for {context.artifact_name}: missing checksum in context."],
+            )
+
+        artifact_path = Path(artifact_path_value).resolve(strict=False)
+        log_messages = [
+            f"Using backup root {backup_root}",
+            f"Verifying backup artifact at {artifact_path}",
+        ]
+
+        try:
+            artifact_path.relative_to(backup_root)
+        except ValueError:
+            return self._verification_failure(
+                context,
+                "Backup artifact escapes the configured backup root.",
+                [*log_messages, "Artifact path is outside the configured backup root."],
+            )
+
+        if artifact_path != expected_artifact_path:
+            return self._verification_failure(
+                context,
+                "Backup artifact path does not match the expected ForgeBox backup location.",
+                [
+                    *log_messages,
+                    f"Expected artifact path {expected_artifact_path}, received {artifact_path}.",
+                ],
+            )
+
+        if not artifact_path.exists() or not artifact_path.is_file():
+            return self._verification_failure(
+                context,
+                "Backup artifact file does not exist.",
+                [*log_messages, "Artifact file was not present on disk."],
+            )
+
+        actual_size_bytes = artifact_path.stat().st_size
+        if context.size_bytes is not None and actual_size_bytes != context.size_bytes:
+            return self._verification_failure(
+                context,
+                "Backup artifact size does not match the recorded size.",
+                [
+                    *log_messages,
+                    f"Expected size {context.size_bytes} bytes, found {actual_size_bytes} bytes.",
+                ],
+            )
+
+        actual_checksum_sha256 = self._sha256_for_file(artifact_path)
+        if actual_checksum_sha256 != checksum_sha256:
+            return self._verification_failure(
+                context,
+                "Backup artifact checksum does not match the recorded checksum.",
+                [
+                    *log_messages,
+                    f"Expected checksum {checksum_sha256}, computed {actual_checksum_sha256}.",
+                ],
+            )
+
+        try:
+            with tarfile.open(artifact_path, mode="r:gz") as archive:
+                archive_members = sorted(set(archive.getnames()))
+                missing_members = [
+                    member for member in REQUIRED_BACKUP_ARCHIVE_MEMBERS if member not in archive_members
+                ]
+                if missing_members:
+                    return self._verification_failure(
+                        context,
+                        f"Backup artifact is missing required archive members: {', '.join(missing_members)}.",
+                        [
+                            *log_messages,
+                            f"Archive members present: {', '.join(archive_members)}.",
+                        ],
+                    )
+
+                manifest_payload = self._read_archive_json(archive, "manifest.json")
+                deployment_payload = self._read_archive_json(archive, "deployment.json")
+        except (tarfile.TarError, OSError, ValueError, json.JSONDecodeError) as exc:
+            return self._verification_failure(
+                context,
+                f"Backup artifact could not be verified: {exc}",
+                [*log_messages, f"Archive read failed: {exc}"],
+            )
+
+        try:
+            self._validate_manifest_payload(context, manifest_payload)
+            self._validate_deployment_payload(context, deployment_payload)
+        except ValueError as exc:
+            return self._verification_failure(
+                context,
+                f"Backup artifact manifest validation failed: {exc}",
+                [*log_messages, f"Manifest validation failed: {exc}"],
+            )
+
+        log_messages.append("Verified required archive members, manifest.json, and deployment.json.")
+        return BackupVerifyResult(
+            success=True,
+            message="Backup artifact verified.",
+            status=BACKUP_STATUS_VERIFIED,
+            target_type=context.target_type,
+            scopes=context.scopes,
+            artifact_name=context.artifact_name,
+            verified=True,
+            details={
+                "artifact_path": str(artifact_path),
+                "size_bytes": actual_size_bytes,
+                "checksum_sha256": actual_checksum_sha256,
+                "required_members": list(REQUIRED_BACKUP_ARCHIVE_MEMBERS),
+                "archive_members": archive_members,
+                "manifest_format_version": str(manifest_payload.get("format_version", "")),
+            },
+            log_messages=log_messages,
+        )
+
     def _resolve_compose_directory(self, compose_directory: str | None) -> Path | None:
         if compose_directory is None:
             return None
@@ -245,6 +381,23 @@ class LocalBackupExecutor(DeploymentBackupExecutor):
         except ValueError as exc:
             raise ValueError("Compose directory escapes the configured agent runtime directory.") from exc
         return candidate
+
+    @staticmethod
+    def _verification_failure(
+        context: BackupExecutionContext,
+        message: str,
+        log_messages: list[str],
+    ) -> BackupVerifyResult:
+        return BackupVerifyResult(
+            success=False,
+            message=message,
+            status=BACKUP_STATUS_VERIFICATION_FAILED,
+            target_type=context.target_type,
+            scopes=context.scopes,
+            artifact_name=context.artifact_name,
+            verified=False,
+            log_messages=log_messages,
+        )
 
     @staticmethod
     def _base_manifest(context: BackupExecutionContext) -> dict[str, object]:
@@ -284,6 +437,50 @@ class LocalBackupExecutor(DeploymentBackupExecutor):
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
+
+    @staticmethod
+    def _read_archive_json(archive: tarfile.TarFile, member_name: str) -> dict[str, object]:
+        extracted = archive.extractfile(member_name)
+        if extracted is None:
+            raise ValueError(f"{member_name} is missing from the archive.")
+        payload = json.loads(extracted.read().decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError(f"{member_name} must contain a JSON object.")
+        return payload
+
+    @staticmethod
+    def _validate_manifest_payload(
+        context: BackupExecutionContext,
+        manifest_payload: dict[str, object],
+    ) -> None:
+        if str(manifest_payload.get("format_version", "")).strip() != BACKUP_ARCHIVE_FORMAT_VERSION:
+            raise ValueError("manifest format_version is invalid.")
+        if str(manifest_payload.get("backup_run_id", "")).strip() != str(context.backup_run_id):
+            raise ValueError("manifest backup_run_id does not match the active backup run.")
+        if str(manifest_payload.get("policy_id", "")).strip() != str(context.policy_id):
+            raise ValueError("manifest policy_id does not match the active policy.")
+        if str(manifest_payload.get("deployment_id", "")).strip() != str(context.deployment_id):
+            raise ValueError("manifest deployment_id does not match the active deployment.")
+        if str(manifest_payload.get("deployment_name", "")).strip() != context.deployment_name:
+            raise ValueError("manifest deployment_name does not match the active deployment.")
+        if str(manifest_payload.get("target_type", "")).strip() != context.target_type:
+            raise ValueError("manifest target_type does not match the active deployment.")
+
+        manifest_scopes = manifest_payload.get("scopes")
+        if not isinstance(manifest_scopes, list):
+            raise ValueError("manifest scopes must be a JSON array.")
+        if sorted(str(scope).strip() for scope in manifest_scopes) != sorted(context.scopes):
+            raise ValueError("manifest scopes do not match the active backup policy.")
+
+    @staticmethod
+    def _validate_deployment_payload(
+        context: BackupExecutionContext,
+        deployment_payload: dict[str, object],
+    ) -> None:
+        if str(deployment_payload.get("id", "")).strip() != str(context.deployment_id):
+            raise ValueError("deployment.json id does not match the active deployment.")
+        if str(deployment_payload.get("name", "")).strip() != context.deployment_name:
+            raise ValueError("deployment.json name does not match the active deployment.")
 
     def _format_volume_command_failure(
         self,

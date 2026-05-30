@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +10,7 @@ from app.models.node import Node
 from app.services.app_templates import create_template_deployment_job
 from app.services.backups import create_backup_policy
 from app.services.deployments import mark_deployment_status
-from app.services.jobs import fail_job, mark_job_started, poll_next_job_for_agent
+from app.services.jobs import complete_job, fail_job, mark_job_started, poll_next_job_for_agent
 from app.services.token_utils import hash_token
 
 
@@ -76,6 +76,34 @@ def _dispatch_job_by_id(db_session: Session, *, agent_id, agent_token: str, job_
         if str(dispatched.id) == job_id:
             return
     raise AssertionError(f"Job {job_id} was not dispatched for agent {agent_id}.")
+
+
+def _mark_backup_run_succeeded_via_jobs(
+    db_session: Session,
+    *,
+    agent: Agent,
+    agent_token: str,
+    backup_run_id: str,
+    job_id: str,
+    deployment_name: str,
+    artifact_name: str,
+) -> None:
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=agent_token, job_id=job_id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=agent_token, job_id=UUID(job_id))
+    complete_job_result = {
+        "message": "Backup archive created.",
+        "artifact_name": artifact_name,
+        "artifact_path": f"/var/lib/forgebox-agent/backups/{deployment_name}/{backup_run_id}/{artifact_name}",
+        "size_bytes": 4096,
+        "checksum_sha256": "a" * 64,
+    }
+    complete_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=agent_token,
+        job_id=UUID(job_id),
+        result=complete_job_result,
+    )
 
 
 def test_backup_policy_endpoints_create_list_detail_and_patch_work(
@@ -311,7 +339,7 @@ def test_backup_run_detail_and_events_redact_secret_like_values(
     job_id = create_response.json()["job"]["id"]
 
     _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=job_id)
-    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job_id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=UUID(job_id))
     fail_job(
         db_session,
         agent_id=agent.id,
@@ -330,3 +358,106 @@ def test_backup_run_detail_and_events_redact_secret_like_values(
     assert "fb_agent_secret" not in detail_response.text
     assert "fb_agent_secret" not in events_response.text
     assert "token_hash" not in detail_response.text
+
+
+def test_backup_run_verify_endpoint_queues_job_and_exposes_safe_payload(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-api-agent")
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="verify-api-demo",
+    )
+    policy = _create_policy_via_api(client, str(deployment.id), name="verify-api-policy")
+    create_response = client.post(f"/api/v1/backup-policies/{policy['id']}/runs")
+    run_id = create_response.json()["backup_run"]["id"]
+    create_job_id = create_response.json()["job"]["id"]
+    artifact_name = create_response.json()["backup_run"]["artifact_name"]
+    _mark_backup_run_succeeded_via_jobs(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        backup_run_id=run_id,
+        job_id=create_job_id,
+        deployment_name=deployment.name,
+        artifact_name=artifact_name,
+    )
+
+    verify_response = client.post(f"/api/v1/backup-runs/{run_id}/verify", json={})
+    run_detail = client.get(f"/api/v1/backup-runs/{run_id}")
+    events_response = client.get(f"/api/v1/backup-runs/{run_id}/events")
+
+    assert verify_response.status_code == 201
+    assert verify_response.json()["backup_run"]["id"] == run_id
+    assert verify_response.json()["backup_run"]["status"] == "verifying"
+    assert verify_response.json()["job"]["type"] == "backup.deployment.verify"
+    assert verify_response.json()["job"]["payload"] == {
+        "backup_run_id": run_id,
+        "policy_id": policy["id"],
+        "deployment_id": str(deployment.id),
+    }
+    assert run_detail.status_code == 200
+    assert run_detail.json()["status"] == "verifying"
+    assert [event["event_type"] for event in events_response.json()][-2:] == ["status_changed", "job_created"]
+    assert "token_hash" not in verify_response.text
+
+
+def test_backup_run_verify_endpoint_rejects_missing_failed_and_no_artifact_runs(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    missing_response = client.post(f"/api/v1/backup-runs/{uuid4()}/verify")
+
+    agent, token = _create_agent(db_session, name="verify-reject-api-agent")
+    deployment, _ = create_template_deployment_job(
+        db_session,
+        template_id="whoami",
+        agent_id=agent.id,
+        deployment_name="verify-reject-api-demo",
+    )
+    policy = _create_policy_via_api(client, str(deployment.id), name="verify-reject-api-policy")
+
+    failed_create_response = client.post(f"/api/v1/backup-policies/{policy['id']}/runs")
+    failed_run_id = failed_create_response.json()["backup_run"]["id"]
+    failed_job_id = failed_create_response.json()["job"]["id"]
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=failed_job_id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=UUID(failed_job_id))
+    fail_job(
+        db_session,
+        agent_id=agent.id,
+        agent_token=token,
+        job_id=UUID(failed_job_id),
+        error_message="backup failed",
+    )
+
+    no_artifact_create_response = client.post(f"/api/v1/backup-policies/{policy['id']}/runs")
+    no_artifact_run_id = no_artifact_create_response.json()["backup_run"]["id"]
+    no_artifact_job_id = no_artifact_create_response.json()["job"]["id"]
+    artifact_name = no_artifact_create_response.json()["backup_run"]["artifact_name"]
+    _mark_backup_run_succeeded_via_jobs(
+        db_session,
+        agent=agent,
+        agent_token=token,
+        backup_run_id=no_artifact_run_id,
+        job_id=no_artifact_job_id,
+        deployment_name=deployment.name,
+        artifact_name=artifact_name,
+    )
+    from app.models.backup_run import BackupRun
+
+    no_artifact_run = db_session.get(BackupRun, UUID(no_artifact_run_id))
+    assert no_artifact_run is not None
+    no_artifact_run.artifact_path = None
+    no_artifact_run.checksum_sha256 = None
+    db_session.commit()
+
+    failed_response = client.post(f"/api/v1/backup-runs/{failed_run_id}/verify")
+    no_artifact_response = client.post(f"/api/v1/backup-runs/{no_artifact_run_id}/verify")
+
+    assert missing_response.status_code == 404
+    assert failed_response.status_code == 400
+    assert no_artifact_response.status_code == 400
+    assert "token_hash" not in failed_response.text

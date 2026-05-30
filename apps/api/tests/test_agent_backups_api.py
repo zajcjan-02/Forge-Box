@@ -150,6 +150,54 @@ def test_agent_cannot_access_another_agents_backup_context(
     assert response.status_code == 403
 
 
+def test_agent_can_request_backup_context_for_verify_job(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session, name="verify-context-agent")
+    deployment, backup_run, job = _create_backup_run_for_agent(db_session, agent=agent, deployment_name="verify-context-demo")
+    _dispatch_job_by_id(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    mark_job_started(db_session, agent_id=agent.id, agent_token=token, job_id=job.id)
+    complete_response = client.post(
+        f"/api/v1/agents/backup-runs/{backup_run.id}/complete",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": str(job.id),
+            "result": {
+                "message": "Backup archive created for verify-context-demo",
+                "artifact_name": f"{deployment.name}-{backup_run.id}.tar.gz",
+                "artifact_path": f"/var/lib/forgebox-agent/backups/{deployment.name}/{backup_run.id}/{deployment.name}-{backup_run.id}.tar.gz",
+                "size_bytes": 4096,
+                "checksum_sha256": "a" * 64,
+            },
+        },
+    )
+    assert complete_response.status_code == 200
+
+    verify_response = client.post(f"/api/v1/backup-runs/{backup_run.id}/verify")
+    assert verify_response.status_code == 201
+    verify_job_id = verify_response.json()["job"]["id"]
+
+    context_response = client.post(
+        f"/api/v1/agents/backup-runs/{backup_run.id}/context",
+        json={
+            "agent_id": str(agent.id),
+            "agent_token": token,
+            "job_id": verify_job_id,
+        },
+    )
+
+    assert context_response.status_code == 200
+    body = context_response.json()
+    assert body["artifact_name"] == f"{deployment.name}-{backup_run.id}.tar.gz"
+    assert body["artifact_path"] == f"/var/lib/forgebox-agent/backups/{deployment.name}/{backup_run.id}/{deployment.name}-{backup_run.id}.tar.gz"
+    assert body["size_bytes"] == 4096
+    assert body["checksum_sha256"] == "a" * 64
+    assert body["compose_directory"] is None
+    assert body["named_volumes"] == []
+
+
 def test_complete_backup_run_endpoint_marks_job_and_run_succeeded(
     client: TestClient,
     db_session: Session,

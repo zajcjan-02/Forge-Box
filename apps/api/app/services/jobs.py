@@ -26,6 +26,7 @@ from app.services.job_constants import (
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
+    RUNTIME_JOB_TYPES,
     RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
     TERMINAL_JOB_STATUSES,
 )
@@ -321,7 +322,7 @@ def complete_job(
         error_message=None,
         result=sanitized_result,
     )
-    if completed_job.deployment_id is not None:
+    if completed_job.deployment_id is not None and completed_job.type in RUNTIME_JOB_TYPES:
         from app.services.deployments import sync_runtime_job_terminal_state
 
         sync_runtime_job_terminal_state(
@@ -367,7 +368,7 @@ def fail_job(
         error_message=sanitized_error,
         result=job.result_json,
     )
-    if failed_job.deployment_id is not None:
+    if failed_job.deployment_id is not None and failed_job.type in RUNTIME_JOB_TYPES:
         from app.services.deployments import sync_runtime_job_terminal_state
 
         sync_runtime_job_terminal_state(

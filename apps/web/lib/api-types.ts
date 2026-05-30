@@ -142,6 +142,101 @@ export type JobFilters = {
   limit?: number;
 };
 
+export type BackupScopeValue =
+  | "deployment_metadata"
+  | "deployment_compose_directory"
+  | "deployment_named_volumes";
+
+export type BackupTargetTypeValue = "local_agent_filesystem";
+
+export type BackupStatusValue =
+  | "pending"
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "verifying"
+  | "verified"
+  | "verification_failed"
+  | "expired"
+  | "deleted"
+  | "unknown";
+
+export type BackupPolicyRecord = {
+  id: string;
+  deployment_id: string;
+  agent_id: string;
+  node_id: string;
+  name: string;
+  target_type: BackupTargetTypeValue;
+  target_config: Record<string, unknown>;
+  scopes: BackupScopeValue[];
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type BackupRunRecord = {
+  id: string;
+  policy_id: string;
+  deployment_id: string;
+  agent_id: string;
+  node_id: string;
+  job_id: string | null;
+  status: BackupStatusValue;
+  artifact_name: string;
+  artifact_path: string | null;
+  size_bytes: number | null;
+  checksum_sha256: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  error_message: string | null;
+  metadata: Record<string, unknown>;
+};
+
+export type BackupEventRecord = {
+  id: string;
+  backup_run_id: string;
+  level: string;
+  event_type: string;
+  message: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+export type BackupPolicyFilters = {
+  deploymentId?: string;
+  agentId?: string;
+  enabled?: boolean;
+  limit?: number;
+};
+
+export type BackupRunFilters = {
+  policyId?: string;
+  deploymentId?: string;
+  status?: BackupStatusValue;
+  limit?: number;
+};
+
+export type BackupPolicyCreateInput = {
+  deployment_id: string;
+  name: string;
+  target_type: BackupTargetTypeValue;
+  scopes: BackupScopeValue[];
+};
+
+export type BackupPolicyUpdateInput = {
+  enabled: boolean;
+};
+
+export type BackupRunJobResponse = {
+  backup_run: BackupRunRecord;
+  job: JobRecord;
+};
+
 export type DeploymentRecord = {
   id: string;
   node_id: string;

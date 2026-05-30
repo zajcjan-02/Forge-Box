@@ -1,4 +1,5 @@
 import {
+  type ApiRequestResult,
   buildQueryString,
   fetchCollection,
   fetchResource,
@@ -11,6 +12,14 @@ import type {
   AppTemplateDeployResponse,
   AppTemplateListItem,
   AppTemplateRecord,
+  BackupEventRecord,
+  BackupPolicyCreateInput,
+  BackupPolicyFilters,
+  BackupPolicyRecord,
+  BackupPolicyUpdateInput,
+  BackupRunFilters,
+  BackupRunJobResponse,
+  BackupRunRecord,
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
@@ -37,6 +46,14 @@ export type {
   AppTemplateDeployResponse,
   AppTemplateListItem,
   AppTemplateRecord,
+  BackupEventRecord,
+  BackupPolicyCreateInput,
+  BackupPolicyFilters,
+  BackupPolicyRecord,
+  BackupPolicyUpdateInput,
+  BackupRunFilters,
+  BackupRunJobResponse,
+  BackupRunRecord,
   DeploymentEventRecord,
   DeploymentFilters,
   DeploymentRecord,
@@ -146,6 +163,83 @@ export async function getDeployments(filters?: DeploymentFilters): Promise<Deplo
     limit: filters?.limit,
   });
   return fetchCollection<DeploymentRecord>(`/api/v1/deployments${suffix}`);
+}
+
+export async function getBackupPolicies(filters?: BackupPolicyFilters): Promise<BackupPolicyRecord[]> {
+  const suffix = buildQueryString({
+    deployment_id: filters?.deploymentId,
+    agent_id: filters?.agentId,
+    enabled: typeof filters?.enabled === "boolean" ? String(filters.enabled) : undefined,
+    limit: filters?.limit,
+  });
+  return fetchCollection<BackupPolicyRecord>(`/api/v1/backup-policies${suffix}`);
+}
+
+export async function getBackupPolicy(id: string): Promise<BackupPolicyRecord | null> {
+  return fetchResource<BackupPolicyRecord>(`/api/v1/backup-policies/${id}`);
+}
+
+export async function createBackupPolicy(
+  payload: BackupPolicyCreateInput,
+): Promise<ApiRequestResult<BackupPolicyRecord>> {
+  return requestJson<BackupPolicyRecord>("/api/v1/backup-policies", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateBackupPolicy(
+  id: string,
+  payload: BackupPolicyUpdateInput,
+): Promise<ApiRequestResult<BackupPolicyRecord>> {
+  return requestJson<BackupPolicyRecord>(`/api/v1/backup-policies/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createBackupRun(policyId: string): Promise<ApiRequestResult<BackupRunJobResponse>> {
+  return requestJson<BackupRunJobResponse>(`/api/v1/backup-policies/${policyId}/runs`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getBackupRuns(filters?: BackupRunFilters): Promise<BackupRunRecord[]> {
+  const suffix = buildQueryString({
+    policy_id: filters?.policyId,
+    deployment_id: filters?.deploymentId,
+    status: filters?.status,
+    limit: filters?.limit,
+  });
+  return fetchCollection<BackupRunRecord>(`/api/v1/backup-runs${suffix}`);
+}
+
+export async function getBackupRun(id: string): Promise<BackupRunRecord | null> {
+  return fetchResource<BackupRunRecord>(`/api/v1/backup-runs/${id}`);
+}
+
+export async function getBackupRunEvents(id: string): Promise<BackupEventRecord[]> {
+  return fetchCollection<BackupEventRecord>(`/api/v1/backup-runs/${id}/events`);
+}
+
+export async function verifyBackupRun(id: string): Promise<ApiRequestResult<BackupRunJobResponse>> {
+  return requestJson<BackupRunJobResponse>(`/api/v1/backup-runs/${id}/verify`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({}),
+  });
 }
 
 export async function getDeployment(id: string): Promise<DeploymentRecord | null> {

@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { BackupJobActionButton } from "../../../components/backup-job-action-button";
 import { DeploymentGatewayRoutes } from "../../../components/deployment-gateway-routes";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import {
@@ -8,10 +9,18 @@ import {
 } from "../../../components/runtime-action-buttons";
 import { StatusBadge } from "../../../components/status/StatusBadge";
 import { Card } from "../../../components/ui/Card";
+import { DataTable } from "../../../components/ui/DataTable";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { JsonBlock } from "../../../components/ui/JsonBlock";
-import { getDeployment, getDeploymentEvents, getDeploymentJobs, getGatewayRoutes } from "../../../lib/api";
+import {
+  getBackupPolicies,
+  getBackupRuns,
+  getDeployment,
+  getDeploymentEvents,
+  getDeploymentJobs,
+  getGatewayRoutes,
+} from "../../../lib/api";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type DeploymentDetailPageProps = {
@@ -31,6 +40,19 @@ const LIFECYCLE_JOB_TYPES = new Set([
   "runtime.compose.remove_deployment",
 ]);
 
+function formatBytes(value: number | null): string {
+  if (value === null) {
+    return "unknown";
+  }
+  if (value < 1024) {
+    return `${value} B`;
+  }
+  if (value < 1024 * 1024) {
+    return `${(value / 1024).toFixed(1)} KB`;
+  }
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default async function DeploymentDetailPage({ params }: DeploymentDetailPageProps) {
   const { id } = await params;
   const deployment = await getDeployment(id);
@@ -46,10 +68,12 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     );
   }
 
-  const [events, jobs, gatewayRoutes] = await Promise.all([
+  const [events, jobs, gatewayRoutes, backupPolicies, backupRuns] = await Promise.all([
     getDeploymentEvents(id),
     getDeploymentJobs(id),
     getGatewayRoutes({ deploymentId: id }),
+    getBackupPolicies({ deploymentId: id, limit: 50 }),
+    getBackupRuns({ deploymentId: id, limit: 10 }),
   ]);
   const actions: RuntimeActionButtonConfig[] = [];
   const templateId = typeof deployment.metadata?.template_id === "string" ? deployment.metadata.template_id : null;
@@ -213,6 +237,113 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
         deploymentName={deployment.name}
         initialRoutes={gatewayRoutes}
       />
+      <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <Card
+          title="Backups"
+          description="Backup policies linked to this deployment, with direct manual run controls and safe local-agent storage only."
+        >
+          {backupPolicies.length === 0 ? (
+            <EmptyState
+              title="No backup policies configured."
+              description={
+                <>
+                  Create a policy from{" "}
+                  <Link href="/backup-policies" className="text-sky-300 hover:text-sky-200">
+                    Backup Policies
+                  </Link>{" "}
+                  to enable manual backups for this deployment.
+                </>
+              }
+            />
+          ) : (
+            <DataTable aria-label="Deployment backup policies">
+              <thead className="bg-slate-950/70 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-medium">Policy</th>
+                  <th className="px-4 py-3 font-medium">Scopes</th>
+                  <th className="px-4 py-3 font-medium">Enabled</th>
+                  <th className="px-4 py-3 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {backupPolicies.map((policy) => (
+                  <tr key={policy.id} className="hover:bg-slate-900/70">
+                    <td className="px-4 py-4">
+                      <div className="space-y-1">
+                        <Link href={`/backup-policies/${policy.id}`} className="font-medium text-white hover:text-sky-300">
+                          {policy.name}
+                        </Link>
+                        <p className="font-mono text-xs text-slate-500">{policy.target_type}</p>
+                      </div>
+                    </td>
+                    <td className="px-4 py-4 text-slate-300">
+                      <div className="flex flex-wrap gap-2">
+                        {policy.scopes.map((scope) => (
+                          <span
+                            key={scope}
+                            className="rounded-full border border-slate-700 bg-slate-950/60 px-2 py-1 text-xs text-slate-300"
+                          >
+                            {scope}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-4">
+                      <StatusBadge status={policy.enabled ? "active" : "disabled"} />
+                    </td>
+                    <td className="px-4 py-4">
+                      <BackupJobActionButton
+                        label="Run manual backup"
+                        requestPath={`/api/backup-policies/${policy.id}/runs`}
+                        variant="secondary"
+                        disabled={!policy.enabled}
+                        successMessage="Manual backup queued."
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </DataTable>
+          )}
+        </Card>
+        <Card
+          title="Recent Backup Runs"
+          description="Recent backup execution and verification state for this deployment. Artifacts stay on the agent filesystem."
+        >
+          {backupRuns.length === 0 ? (
+            <EmptyState
+              title="No backup runs recorded."
+              description="Queue a manual backup from one of the linked policies to create the first artifact."
+            />
+          ) : (
+            <div className="space-y-4">
+              {backupRuns.map((run) => (
+                <article key={run.id} className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                      <Link href={`/backup-runs/${run.id}`} className="font-medium text-white hover:text-sky-300">
+                        {run.artifact_name}
+                      </Link>
+                      <p className="text-xs text-slate-500">{`Created at: ${run.created_at}`}</p>
+                    </div>
+                    <StatusBadge status={run.status} />
+                  </div>
+                  <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">Artifact size</dt>
+                      <dd className="mt-1 text-sm text-slate-300">{formatBytes(run.size_bytes)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs uppercase tracking-wide text-slate-500">Completed</dt>
+                      <dd className="mt-1 text-sm text-slate-300">{run.completed_at ?? "not completed"}</dd>
+                    </div>
+                  </dl>
+                </article>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
       <Card title="Runtime Metadata" description="Sanitized runtime metadata stored for this deployment record.">
         <JsonBlock value={deployment.metadata} />
       </Card>
