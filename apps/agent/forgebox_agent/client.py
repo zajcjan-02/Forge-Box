@@ -8,6 +8,7 @@ from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.jobs import AgentJob
 from forgebox_agent.metrics import MetricSnapshot
+from forgebox_agent.restore import RestoreExecutionContext, RestoreResult
 from forgebox_agent.system_info import AgentSystemInfo
 
 
@@ -220,6 +221,83 @@ class ForgeBoxAgentClient:
         return self._request_json(
             "POST",
             f"/api/v1/agents/backup-runs/{backup_run_id}/fail",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+                "error_message": error_message,
+            },
+        )
+
+    def get_restore_run_context(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+    ) -> RestoreExecutionContext:
+        payload = self._request_json(
+            "POST",
+            f"/api/v1/agents/restore-runs/{restore_run_id}/context",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+            },
+        )
+        return RestoreExecutionContext.model_validate(payload)
+
+    def start_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v1/agents/restore-runs/{restore_run_id}/start",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+            },
+        )
+
+    def complete_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+        result: RestoreResult,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v1/agents/restore-runs/{restore_run_id}/complete",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+                "result": {
+                    "message": result.message,
+                    "runtime": result.runtime,
+                    "target_deployment_status": result.target_deployment_status,
+                    "template_id": result.template_id,
+                    "runtime_deployment_id": result.runtime_deployment_id,
+                    "working_directory": result.working_directory,
+                    "ports": result.ports,
+                    "services": result.services,
+                    "named_volumes": result.named_volumes,
+                    "volume_restore_status": result.volume_restore_status,
+                    "volume_restore_message": result.volume_restore_message,
+                },
+            },
+        )
+
+    def fail_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            f"/api/v1/agents/restore-runs/{restore_run_id}/fail",
             json={
                 **self._agent_auth_payload(identity),
                 "job_id": job_id,

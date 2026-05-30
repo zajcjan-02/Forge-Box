@@ -26,6 +26,7 @@ from app.services.job_constants import (
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
+    ALLOWLISTED_RESTORE_JOB_TYPES,
     RUNTIME_JOB_TYPES,
     RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
     TERMINAL_JOB_STATUSES,
@@ -222,6 +223,10 @@ def cancel_job(db: Session, job_id: UUID) -> Job:
         from app.services.backups import sync_backup_job_cancelled
 
         sync_backup_job_cancelled(db, _get_job_or_raise(db, job.id))
+    if job.type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        from app.services.restores import sync_restore_job_cancelled
+
+        sync_restore_job_cancelled(db, _get_job_or_raise(db, job.id))
     return _get_job_or_raise(db, job.id)
 
 
@@ -277,6 +282,10 @@ def mark_job_started(
         from app.services.backups import sync_backup_job_started
 
         sync_backup_job_started(db, _get_job_or_raise(db, job.id))
+    if job.type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        from app.services.restores import sync_restore_job_started
+
+        sync_restore_job_started(db, _get_job_or_raise(db, job.id))
     return _get_job_or_raise(db, job.id)
 
 
@@ -343,6 +352,17 @@ def complete_job(
         )
         return _get_job_or_raise(db, completed_job.id)
 
+    if completed_job.type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        from app.services.restores import sync_restore_job_terminal_state
+
+        sync_restore_job_terminal_state(
+            db,
+            completed_job,
+            succeeded=True,
+            result=sanitized_result,
+        )
+        return _get_job_or_raise(db, completed_job.id)
+
     return completed_job
 
 
@@ -389,6 +409,17 @@ def fail_job(
         )
         return _get_job_or_raise(db, failed_job.id)
 
+    if failed_job.type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        from app.services.restores import sync_restore_job_terminal_state
+
+        sync_restore_job_terminal_state(
+            db,
+            failed_job,
+            succeeded=False,
+            error_message=sanitized_error,
+        )
+        return _get_job_or_raise(db, failed_job.id)
+
     return failed_job
 
 
@@ -418,7 +449,11 @@ def reject_job(
         from app.services.backups import sync_backup_job_rejected
 
         sync_backup_job_rejected(db, rejected_job, sanitized_reason)
-        return _get_job_or_raise(db, rejected_job.id)
+    if rejected_job.type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        from app.services.restores import sync_restore_job_rejected
+
+        sync_restore_job_rejected(db, rejected_job, sanitized_reason)
+    return _get_job_or_raise(db, rejected_job.id)
     return rejected_job
 
 

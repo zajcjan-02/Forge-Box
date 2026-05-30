@@ -114,3 +114,29 @@ def test_stage11b_backup_tables_exist_after_migration(configured_database: str) 
         "event_type",
         "message",
     } <= backup_event_columns
+
+
+def test_stage12b_restore_tables_exist_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    restore_run_columns = {column["name"] for column in inspector.get_columns("restore_runs")}
+    restore_event_columns = {column["name"] for column in inspector.get_columns("restore_events")}
+
+    assert inspector.has_table("restore_runs") is True
+    assert inspector.has_table("restore_events") is True
+    assert {
+        "backup_run_id",
+        "source_deployment_id",
+        "target_agent_id",
+        "target_node_id",
+        "job_id",
+        "mode",
+        "new_deployment_name",
+        "status",
+        "artifact_name",
+    } <= restore_run_columns
+    assert {
+        "restore_run_id",
+        "level",
+        "event_type",
+        "message",
+    } <= restore_event_columns

@@ -24,6 +24,7 @@ from forgebox_agent.job_rules import (
     JOB_TYPE_AGENT_COLLECT_METRICS_ONCE,
     JOB_TYPE_AGENT_PING,
     JOB_TYPE_AGENT_SELF_CHECK,
+    JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW,
     JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
     JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
@@ -39,6 +40,13 @@ from forgebox_agent.job_rules import (
     validate_job_payload,
 )
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
+from forgebox_agent.restore import (
+    FakeRestoreExecutor,
+    RestoreCreateRunJobPayload,
+    RestoreExecutionContext,
+    RestoreExecutor,
+    RestoreResult,
+)
 from forgebox_agent.runtime import FakeRuntimeAdapter, RuntimeActionResult, RuntimeAdapter
 from forgebox_agent.security import sanitize_json_mapping, sanitize_text
 
@@ -97,6 +105,32 @@ class AgentJobClient(Protocol):
         job_id: str,
         error_message: str,
     ) -> dict[str, Any]: ...
+    def get_restore_run_context(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+    ) -> RestoreExecutionContext: ...
+    def start_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+    ) -> dict[str, Any]: ...
+    def complete_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+        result: RestoreResult,
+    ) -> dict[str, Any]: ...
+    def fail_restore_run(
+        self,
+        identity: AgentIdentity,
+        restore_run_id: str,
+        job_id: str,
+        error_message: str,
+    ) -> dict[str, Any]: ...
     def reject_job(
         self,
         identity: AgentIdentity,
@@ -117,6 +151,7 @@ class AgentJobRunner:
         runtime_adapter: RuntimeAdapter | None = None,
         backup_executor: BackupExecutor | None = None,
         deployment_backup_executor: DeploymentBackupExecutor | None = None,
+        restore_executor: RestoreExecutor | None = None,
         logger: logging.Logger = LOGGER,
     ) -> None:
         self.client = client
@@ -125,6 +160,7 @@ class AgentJobRunner:
         self.runtime_adapter = runtime_adapter or FakeRuntimeAdapter()
         self.backup_executor = backup_executor or FakeBackupExecutor()
         self.deployment_backup_executor = deployment_backup_executor
+        self.restore_executor = restore_executor or FakeRestoreExecutor()
         self.logger = logger
 
     def poll_and_process(self, identity: AgentIdentity) -> AgentJob | None:
@@ -147,10 +183,13 @@ class AgentJobRunner:
 
         backup_run_job = None
         backup_verify_job = None
+        restore_run_job = None
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_CREATE:
             backup_run_job = BackupCreateRunJobPayload.model_validate(job.payload)
         elif job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
             backup_verify_job = BackupVerifyRunJobPayload.model_validate(job.payload)
+        elif job.type == JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW:
+            restore_run_job = RestoreCreateRunJobPayload.model_validate(job.payload)
 
         self.client.start_job(identity, job.id)
         self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
@@ -171,6 +210,17 @@ class AgentJobRunner:
                 self.client.complete_job(identity, job.id, result)
                 return job
 
+            if restore_run_job is not None:
+                self.client.start_restore_run(identity, str(restore_run_job.restore_run_id), job.id)
+                result = self._execute_restore_run_job(identity, job, restore_run_job)
+                self.client.complete_restore_run(
+                    identity,
+                    str(restore_run_job.restore_run_id),
+                    job.id,
+                    result,
+                )
+                return job
+
             result = self._execute_job(identity, job)
         except Exception as exc:
             safe_error = sanitize_text(str(exc))
@@ -178,6 +228,13 @@ class AgentJobRunner:
                 self.client.fail_backup_run(
                     identity,
                     str(backup_run_job.backup_run_id),
+                    job.id,
+                    safe_error,
+                )
+            elif restore_run_job is not None:
+                self.client.fail_restore_run(
+                    identity,
+                    str(restore_run_job.restore_run_id),
                     job.id,
                     safe_error,
                 )
@@ -204,6 +261,8 @@ class AgentJobRunner:
             raise ValueError("backup.deployment.create must use the Stage 11C backup run flow.")
         if job.type == JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY:
             raise ValueError("backup.deployment.verify must use the Stage 11D backup run flow.")
+        if job.type == JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW:
+            raise ValueError("restore.deployment.create_new must use the Stage 12C restore run flow.")
         if job.type == JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT:
             capabilities = self.runtime_adapter.inspect_capabilities().model_dump(mode="json")
             self.client.append_job_log(
@@ -315,6 +374,18 @@ class AgentJobRunner:
             result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True)
         )
 
+    def _execute_restore_action(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        result: RestoreResult,
+    ) -> RestoreResult:
+        for message in result.log_messages:
+            self.client.append_job_log(identity, job.id, "info", sanitize_text(message))
+        if not result.success:
+            raise RuntimeJobExecutionError(sanitize_text(result.message))
+        return result
+
     def _execute_backup_run_job(
         self,
         identity: AgentIdentity,
@@ -385,6 +456,44 @@ class AgentJobRunner:
 
         result = self.deployment_backup_executor.verify_deployment_backup(context)
         return self._execute_backup_action(identity, job, result)
+
+    def _execute_restore_run_job(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+        payload: RestoreCreateRunJobPayload,
+    ) -> RestoreResult:
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Requesting restore context for run {payload.restore_run_id}",
+        )
+        context = self.client.get_restore_run_context(identity, str(payload.restore_run_id), job.id)
+        self._validate_restore_context_against_job(payload, job, context)
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Restoring backup {payload.backup_run_id} as new deployment {payload.new_deployment_name}",
+        )
+        result = self.restore_executor.restore_as_new_deployment(context)
+        return self._execute_restore_action(identity, job, result)
+
+    @staticmethod
+    def _validate_restore_context_against_job(
+        payload: RestoreCreateRunJobPayload,
+        job: AgentJob,
+        context: RestoreExecutionContext,
+    ) -> None:
+        if str(context.job_id) != job.id:
+            raise RuntimeJobExecutionError("Restore context job_id does not match the active job.")
+        if context.restore_run_id != payload.restore_run_id:
+            raise RuntimeJobExecutionError("Restore context restore_run_id does not match the active job.")
+        if context.backup_run_id != payload.backup_run_id:
+            raise RuntimeJobExecutionError("Restore context backup_run_id does not match the active job.")
+        if context.new_deployment_name != payload.new_deployment_name:
+            raise RuntimeJobExecutionError("Restore context new_deployment_name does not match the active job.")
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

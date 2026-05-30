@@ -56,6 +56,11 @@ class Node(Base):
         back_populates="node",
         cascade="all, delete-orphan",
     )
+    restore_runs = relationship(
+        "RestoreRun",
+        back_populates="target_node",
+        cascade="all, delete-orphan",
+    )
     deployments = relationship(
         "Deployment",
         back_populates="node",

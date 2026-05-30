@@ -527,6 +527,108 @@ def _assert_backup_event_list(
     return _assert
 
 
+def _assert_restore_run(expected_status: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) >= {
+            "id",
+            "backup_run_id",
+            "source_deployment_id",
+            "target_deployment_id",
+            "target_agent_id",
+            "target_node_id",
+            "job_id",
+            "mode",
+            "new_deployment_name",
+            "status",
+            "artifact_name",
+            "metadata",
+        }
+        if expected_status is not None:
+            assert body["status"] == expected_status
+
+    return _assert
+
+
+def _assert_restore_run_list(
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    *,
+    expected_status: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        for item in body:
+            assert set(item) >= {
+                "id",
+                "backup_run_id",
+                "source_deployment_id",
+                "target_agent_id",
+                "target_node_id",
+                "job_id",
+                "mode",
+                "new_deployment_name",
+                "status",
+                "artifact_name",
+                "metadata",
+            }
+            if expected_status is not None:
+                assert item["status"] == expected_status
+
+    return _assert
+
+
+def _assert_restore_run_job_response(
+    expected_status: str = "queued",
+    *,
+    expected_job_type: str = "restore.deployment.create_new",
+    expect_linked_job_id: bool = True,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert isinstance(body["restore_run"], dict)
+        assert isinstance(body["job"], dict)
+        assert body["restore_run"]["status"] == expected_status
+        assert body["job"]["type"] == expected_job_type
+        assert set(body["job"]["payload"]) == {"restore_run_id", "backup_run_id", "new_deployment_name"}
+        if expect_linked_job_id:
+            assert body["restore_run"]["job_id"] == body["job"]["id"]
+
+    return _assert
+
+
+def _assert_restore_event_list(
+    min_length: int,
+    *,
+    expected_last_event_type: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        assert len(body) >= min_length
+        for item in body:
+            assert set(item) >= {
+                "id",
+                "restore_run_id",
+                "level",
+                "event_type",
+                "message",
+                "metadata",
+                "created_at",
+            }
+        if expected_last_event_type is not None:
+            assert body[-1]["event_type"] == expected_last_event_type
+
+    return _assert
+
+
 def _assert_agent_backup_context(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
     body = response.json()
     assert isinstance(body, dict)
@@ -541,6 +643,25 @@ def _assert_agent_backup_context(_: MatrixContext, response: Response, __: Prepa
         "artifact_name",
         "deployment_metadata",
         "named_volumes",
+    }
+
+
+def _assert_agent_restore_context(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    body = response.json()
+    assert isinstance(body, dict)
+    assert set(body) >= {
+        "restore_run_id",
+        "backup_run_id",
+        "job_id",
+        "source_deployment_id",
+        "source_deployment_name",
+        "target_agent_id",
+        "target_node_id",
+        "new_deployment_name",
+        "restore_mode",
+        "artifact_name",
+        "artifact_path",
+        "source_deployment_metadata",
     }
 
 
@@ -841,6 +962,115 @@ class MatrixContext:
             self.start_job(agent, run["job"]["id"])
 
         return agent, deployment, policy, run
+
+    def create_restore_run_api(
+        self,
+        *,
+        backup_run_id: UUID | str,
+        target_agent_id: UUID | str,
+        new_deployment_name: str | None = None,
+        json: Any = UNSET,
+    ) -> dict[str, Any]:
+        payload: Any = json
+        if payload is UNSET:
+            payload = {
+                "backup_run_id": str(backup_run_id),
+                "target_agent_id": str(target_agent_id),
+                "new_deployment_name": new_deployment_name or self.unique("restore"),
+                "mode": "restore_as_new_deployment",
+            }
+        response = self.client.post("/api/v1/restore-runs", json=payload)
+        assert response.status_code == 201
+        return response.json()
+
+    def create_restore_as_new_api(
+        self,
+        *,
+        backup_run_id: UUID | str,
+        target_agent_id: UUID | str,
+        new_deployment_name: str | None = None,
+        json: Any = UNSET,
+    ) -> dict[str, Any]:
+        payload: Any = json
+        if payload is UNSET:
+            payload = {
+                "target_agent_id": str(target_agent_id),
+                "new_deployment_name": new_deployment_name or self.unique("restore"),
+            }
+        response = self.client.post(
+            f"/api/v1/backup-runs/{backup_run_id}/restore-as-new",
+            json=payload,
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    def prepare_restorable_backup_run(
+        self,
+        *,
+        backup_state: Literal["succeeded", "verified"] = "succeeded",
+        deployment_name: str | None = None,
+    ) -> tuple[AgentFixture, Any, dict[str, Any], dict[str, Any]]:
+        agent, deployment, policy, run = self.prepare_backup_run(
+            deployment_name=deployment_name or self.unique("backup"),
+        )
+        self.dispatch_job(agent, run["job"]["id"])
+        self.start_job(agent, run["job"]["id"])
+        self.complete_backup_run_artifact(agent, deployment, run)
+
+        if backup_state == "verified":
+            verify_run = self.create_backup_verify_api(run_id=run["backup_run"]["id"])
+            self.dispatch_job(agent, verify_run["job"]["id"])
+            self.start_job(agent, verify_run["job"]["id"])
+            self.complete_job(
+                agent,
+                verify_run["job"]["id"],
+                result={
+                    "success": True,
+                    "message": "Backup artifact verified.",
+                    "status": "verified",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata", "deployment_compose_directory"],
+                    "artifact_name": run["backup_run"]["artifact_name"],
+                    "verified": True,
+                    "details": {
+                        "artifact_path": f"/var/lib/forgebox-agent/backups/{deployment.name}/{run['backup_run']['id']}/{run['backup_run']['artifact_name']}",
+                        "size_bytes": 4096,
+                        "checksum_sha256": "a" * 64,
+                    },
+                },
+            )
+
+        return agent, deployment, policy, run
+
+    def prepare_restore_run(
+        self,
+        *,
+        backup_state: Literal["succeeded", "verified"] = "succeeded",
+        restore_job_state: Literal["queued", "dispatched", "running", "failed"] = "queued",
+        source_name: str | None = None,
+        restore_name: str | None = None,
+    ) -> tuple[AgentFixture, Any, dict[str, Any], dict[str, Any], dict[str, Any]]:
+        agent, deployment, policy, backup_run = self.prepare_restorable_backup_run(
+            backup_state=backup_state,
+            deployment_name=source_name,
+        )
+        restore_run = self.create_restore_as_new_api(
+            backup_run_id=backup_run["backup_run"]["id"],
+            target_agent_id=agent.id,
+            new_deployment_name=restore_name or self.unique("restore"),
+        )
+
+        if restore_job_state == "dispatched":
+            self.dispatch_job(agent, restore_run["job"]["id"])
+        elif restore_job_state == "running":
+            self.dispatch_job(agent, restore_run["job"]["id"])
+            self.start_job(agent, restore_run["job"]["id"])
+        elif restore_job_state == "failed":
+            self.dispatch_job(agent, restore_run["job"]["id"])
+            self.start_job(agent, restore_run["job"]["id"])
+            self.fail_job(agent, restore_run["job"]["id"], error_message="restore failed")
+
+        return agent, deployment, policy, backup_run, restore_run
 
     def add_metric_snapshot(self, node_id: UUID, *, index: int = 1) -> NodeMetricSnapshot:
         snapshot = NodeMetricSnapshot(
@@ -4321,6 +4551,361 @@ def _backup_specs() -> list[EndpointSpec]:
     ]
 
 
+def _restore_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/restore-runs",
+            cases=[
+                EndpointCase(
+                    "from_succeeded_backup",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            json={
+                                "backup_run_id": prepared[3]["backup_run"]["id"],
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                                "mode": "restore_as_new_deployment",
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "from_verified_backup",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="verified"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            json={
+                                "backup_run_id": prepared[3]["backup_run"]["id"],
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                                "mode": "restore_as_new_deployment",
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "second_restore_name",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            json={
+                                "backup_run_id": prepared[3]["backup_run"]["id"],
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": f"{ctx.unique('restore')}-copy",
+                                "mode": "restore_as_new_deployment",
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "invalid_backup_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/restore-runs",
+                        json={
+                            "backup_run_id": "not-a-uuid",
+                            "target_agent_id": str(uuid4()),
+                            "new_deployment_name": ctx.unique("restore"),
+                            "mode": "restore_as_new_deployment",
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            json={
+                                "backup_run_id": prepared[3]["backup_run"]["id"],
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                                "mode": "restore_as_new_deployment",
+                                "host_path": "/etc",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/restore-runs",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/restore-runs", params={"limit": 50}),
+                    _assert_restore_run_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "filter_by_backup_run_id",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            params={
+                                "backup_run_id": prepared[3]["backup_run"]["id"],
+                                "status": "queued",
+                                "limit": 50,
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_list(min_length=1, expected_status="queued"),
+                ),
+                EndpointCase(
+                    "filter_by_target_agent_id",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="verified"),
+                        _request(
+                            "/api/v1/restore-runs",
+                            params={
+                                "target_agent_id": str(prepared[0].id),
+                                "limit": 50,
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_list(min_length=1),
+                ),
+                EndpointCase(
+                    "invalid_backup_run_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/restore-runs", params={"backup_run_id": "not-a-uuid"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_status_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/restore-runs", params={"status": "restoring"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/restore-runs/{restore_run_id}",
+            cases=[
+                EndpointCase(
+                    "detail_queued",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="queued"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}"),
+                    )[1],
+                    _assert_restore_run("queued"),
+                ),
+                EndpointCase(
+                    "detail_running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="running"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}"),
+                    )[1],
+                    _assert_restore_run("running"),
+                ),
+                EndpointCase(
+                    "detail_failed",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="failed"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}"),
+                    )[1],
+                    _assert_restore_run("failed"),
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/restore-runs/{restore_run_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="queued"),
+                        _request(
+                            f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}",
+                            params={"unexpected": "1"},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/restore-runs/{restore_run_id}/events",
+            cases=[
+                EndpointCase(
+                    "queued_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="queued"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}/events"),
+                    )[1],
+                    _assert_restore_event_list(2, expected_last_event_type="job_created"),
+                ),
+                EndpointCase(
+                    "running_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="running"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}/events"),
+                    )[1],
+                    _assert_restore_event_list(3, expected_last_event_type="status_changed"),
+                ),
+                EndpointCase(
+                    "failed_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="failed"),
+                        _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}/events"),
+                    )[1],
+                    _assert_restore_event_list(5, expected_last_event_type="status_changed"),
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/restore-runs/{restore_run_id}/events")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(backup_state="succeeded", restore_job_state="queued"),
+                        _request(
+                            f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}/events",
+                            params={"unexpected": "1"},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/backup-runs/{backup_run_id}/restore-as-new",
+            cases=[
+                EndpointCase(
+                    "succeeded_backup",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            f"/api/v1/backup-runs/{prepared[3]['backup_run']['id']}/restore-as-new",
+                            json={
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "verified_backup",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="verified"),
+                        _request(
+                            f"/api/v1/backup-runs/{prepared[3]['backup_run']['id']}/restore-as-new",
+                            json={
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "alternate_name",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            f"/api/v1/backup-runs/{prepared[3]['backup_run']['id']}/restore-as-new",
+                            json={
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": f"{ctx.unique('restore')}-copy",
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run_job_response(),
+                ),
+                EndpointCase(
+                    "invalid_backup_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        _invalid_uuid_path("/api/v1/backup-runs/{backup_run_id}/restore-as-new"),
+                        json={
+                            "target_agent_id": str(uuid4()),
+                            "new_deployment_name": ctx.unique("restore"),
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restorable_backup_run(backup_state="succeeded"),
+                        _request(
+                            f"/api/v1/backup-runs/{prepared[3]['backup_run']['id']}/restore-as-new",
+                            json={
+                                "target_agent_id": str(prepared[0].id),
+                                "new_deployment_name": ctx.unique("restore"),
+                                "host_path": "/etc",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
 def _gateway_specs() -> list[EndpointSpec]:
     return [
         EndpointSpec(
@@ -5588,6 +6173,467 @@ def _agent_backup_specs() -> list[EndpointSpec]:
     ]
 
 
+def _agent_restore_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/restore-runs/{restore_run_id}/context",
+            cases=[
+                EndpointCase(
+                    "queued",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="queued"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_restore_context,
+                ),
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_restore_context,
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_restore_context,
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/restore-runs/not-a-uuid/context",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/context",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/restore-runs/{restore_run_id}/start",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/start",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run("running"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/start",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_restore_run("running"),
+                ),
+                EndpointCase(
+                    "running_repeat",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        ctx.client.post(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/start",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/start",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[2],
+                    _assert_restore_run("running"),
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/restore-runs/not-a-uuid/start",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/start",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/restore-runs/{restore_run_id}/complete",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        restore_name := ctx.unique("restore"),
+                        prepared := ctx.prepare_restore_run(
+                            restore_job_state="dispatched",
+                            restore_name=restore_name,
+                        ),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "result": {
+                                    "message": "Restored deployment created.",
+                                    "runtime": "docker_compose",
+                                    "target_deployment_status": "running",
+                                    "template_id": "whoami",
+                                    "runtime_deployment_id": restore_name,
+                                    "working_directory": f"/var/lib/forgebox-agent/runtime/compose/{restore_name}",
+                                    "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                                    "services": [{"name": "whoami", "state": "running"}],
+                                    "named_volumes": [],
+                                    "volume_restore_status": "skipped",
+                                    "volume_restore_message": "Volume restore is not implemented in Stage 12C.",
+                                },
+                            },
+                        ),
+                    )[2],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        restore_name := ctx.unique("restore"),
+                        prepared := ctx.prepare_restore_run(
+                            restore_job_state="running",
+                            restore_name=restore_name,
+                        ),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "result": {
+                                    "message": "Restored deployment created.",
+                                    "runtime": "docker_compose",
+                                    "target_deployment_status": "running",
+                                    "template_id": "whoami",
+                                    "runtime_deployment_id": restore_name,
+                                    "working_directory": f"/var/lib/forgebox-agent/runtime/compose/{restore_name}",
+                                    "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                                    "services": [{"name": "whoami", "state": "running"}],
+                                    "named_volumes": [],
+                                    "volume_restore_status": "skipped",
+                                    "volume_restore_message": "Volume restore is not implemented in Stage 12C.",
+                                },
+                            },
+                        ),
+                    )[2],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "alternate_payload",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        restore_name := ctx.unique("restore"),
+                        prepared := ctx.prepare_restore_run(
+                            restore_job_state="running",
+                            restore_name=restore_name,
+                        ),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "result": {
+                                    "message": "Restored deployment created with alternate payload.",
+                                    "runtime": "docker_compose",
+                                    "target_deployment_status": "running",
+                                    "template_id": "whoami",
+                                    "runtime_deployment_id": restore_name,
+                                    "working_directory": f"/var/lib/forgebox-agent/runtime/compose/{restore_name}",
+                                    "ports": [{"name": "http", "url": "http://localhost:28081"}],
+                                    "services": [
+                                        {"name": "whoami", "state": "running"},
+                                        {"name": "sidecar", "state": "running"},
+                                    ],
+                                    "named_volumes": [],
+                                    "volume_restore_status": "skipped",
+                                    "volume_restore_message": "Volume restore is not implemented in Stage 12C.",
+                                },
+                            },
+                        ),
+                    )[2],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="succeeded"),
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/restore-runs/not-a-uuid/complete",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                                "result": {
+                                    "message": "Restored deployment created.",
+                                    "runtime": "docker_compose",
+                                    "target_deployment_status": "running",
+                                    "template_id": "whoami",
+                                    "runtime_deployment_id": "restore-demo",
+                                    "working_directory": "/var/lib/forgebox-agent/runtime/compose/restore-demo",
+                                    "ports": [],
+                                    "services": [],
+                                    "named_volumes": [],
+                                    "volume_restore_status": "skipped",
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_result",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        restore_name := ctx.unique("restore"),
+                        prepared := ctx.prepare_restore_run(
+                            restore_job_state="running",
+                            restore_name=restore_name,
+                        ),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/complete",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "result": {
+                                    "message": "Restored deployment created.",
+                                    "runtime": "docker_compose",
+                                    "target_deployment_status": "running",
+                                    "template_id": "missing-template",
+                                    "runtime_deployment_id": restore_name,
+                                    "working_directory": f"/var/lib/forgebox-agent/runtime/compose/{restore_name}",
+                                    "ports": [],
+                                    "services": [],
+                                    "named_volumes": [],
+                                    "volume_restore_status": "skipped",
+                                },
+                            },
+                        ),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/restore-runs/{restore_run_id}/fail",
+            cases=[
+                EndpointCase(
+                    "dispatched",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="dispatched"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "error_message": "restore failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "running",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "error_message": "restore failed while running",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "redacted_error",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                                "error_message": "fb_agent_secret restore failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_job_read(expected_type="restore.deployment.create_new", expected_status="failed"),
+                ),
+                EndpointCase(
+                    "invalid_restore_run_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/restore-runs/not-a-uuid/fail",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "job_id": str(uuid4()),
+                                "error_message": "restore failed",
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_error_message",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_restore_run(restore_job_state="running"),
+                        _request(
+                            f"/api/v1/agents/restore-runs/{prepared[4]['restore_run']['id']}/fail",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "job_id": prepared[4]["job"]["id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
 ENDPOINT_SPECS: list[EndpointSpec] = [
     *_health_specs(),
     *_system_specs(),
@@ -5596,6 +6642,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_mutation_specs(),
     *_agent_job_specs(),
     *_agent_backup_specs(),
+    *_agent_restore_specs(),
     *_agent_read_specs(),
     *_app_template_specs(),
     *_job_specs(),
@@ -5603,6 +6650,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_deployment_specs(),
     *_deployment_action_specs(),
     *_backup_specs(),
+    *_restore_specs(),
     *_gateway_specs(),
     *_runtime_specs(),
 ]

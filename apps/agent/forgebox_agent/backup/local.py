@@ -401,12 +401,16 @@ class LocalBackupExecutor(DeploymentBackupExecutor):
 
     @staticmethod
     def _base_manifest(context: BackupExecutionContext) -> dict[str, object]:
+        template_id = context.deployment_metadata.get("template_id")
+        if not isinstance(template_id, str):
+            template_id = ""
         return {
             "format_version": BACKUP_ARCHIVE_FORMAT_VERSION,
             "backup_run_id": str(context.backup_run_id),
             "policy_id": str(context.policy_id),
             "deployment_id": str(context.deployment_id),
             "deployment_name": context.deployment_name,
+            "template_id": template_id,
             "target_type": context.target_type,
             "compression": "gzip",
             "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),

@@ -54,6 +54,16 @@ class Deployment(Base):
         back_populates="deployment",
         cascade="all, delete-orphan",
     )
+    restore_source_runs = relationship(
+        "RestoreRun",
+        foreign_keys="RestoreRun.source_deployment_id",
+        back_populates="source_deployment",
+    )
+    restore_target_runs = relationship(
+        "RestoreRun",
+        foreign_keys="RestoreRun.target_deployment_id",
+        back_populates="target_deployment",
+    )
     events = relationship(
         "DeploymentEvent",
         back_populates="deployment",

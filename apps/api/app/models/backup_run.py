@@ -65,3 +65,4 @@ class BackupRun(Base):
     node = relationship("Node", back_populates="backup_runs")
     job = relationship("Job", back_populates="backup_run")
     events = relationship("BackupEvent", back_populates="backup_run", cascade="all, delete-orphan")
+    restore_runs = relationship("RestoreRun", back_populates="backup_run", cascade="all, delete-orphan")

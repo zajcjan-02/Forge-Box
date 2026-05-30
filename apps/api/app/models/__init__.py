@@ -13,6 +13,8 @@ from app.models.job_log import JobLog
 from app.models.node import Node
 from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
+from app.models.restore_event import RestoreEvent
+from app.models.restore_run import RestoreRun
 from app.models.system_setting import SystemSetting
 
 __all__ = [
@@ -29,5 +31,7 @@ __all__ = [
     "Node",
     "NodeHostInfo",
     "NodeMetricSnapshot",
+    "RestoreEvent",
+    "RestoreRun",
     "SystemSetting",
 ]

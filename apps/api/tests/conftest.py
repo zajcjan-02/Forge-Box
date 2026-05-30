@@ -31,6 +31,8 @@ def _cleanup_database(session: Session) -> None:
         "node_host_info",
         "node_metric_snapshots",
         "nodes",
+        "restore_events",
+        "restore_runs",
     }
     existing_tables = set(inspect(session.bind).get_table_names())
     tables_to_truncate = sorted(table_names & existing_tables)

@@ -7,12 +7,14 @@ from app.schemas.backup import (
     BackupCreateRunJobPayload,
     BackupVerifyRunJobPayload,
 )
+from app.schemas.restore import RestoreCreateRunJobPayload
 from app.core.security import sanitize_text
 from app.templates.rules import validate_template_deployment_name
 from app.services.job_constants import (
     ALLOWED_JOB_LOG_LEVELS,
     ALLOWED_JOB_TYPES,
     BACKUP_JOB_TYPES,
+    JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW,
     BLOCKED_RUNTIME_PAYLOAD_KEYS,
     JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
     JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
@@ -22,6 +24,7 @@ from app.services.job_constants import (
     RUNTIME_COMPOSE_DEPLOYMENT_LIFECYCLE_JOB_TYPES,
     RUNTIME_JOB_TYPES,
 )
+from app.services.restore_constants import ALLOWLISTED_RESTORE_JOB_TYPES
 from app.services.job_exceptions import JobValidationError
 
 
@@ -72,6 +75,10 @@ def validate_job_payload(job_type: str, payload: dict[str, Any]) -> None:
         validate_backup_job_payload(job_type, payload)
         return
 
+    if job_type in ALLOWLISTED_RESTORE_JOB_TYPES:
+        validate_restore_job_payload(job_type, payload)
+        return
+
     if job_type in RUNTIME_JOB_TYPES:
         validate_runtime_job_payload(job_type, payload)
         return
@@ -105,6 +112,17 @@ def validate_backup_job_payload(job_type: str, payload: dict[str, Any]) -> None:
             raise JobValidationError(exc.errors()[0]["msg"]) from exc
 
     raise JobValidationError("Unsupported backup job type.")
+
+
+def validate_restore_job_payload(job_type: str, payload: dict[str, Any]) -> None:
+    if job_type == JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW:
+        try:
+            RestoreCreateRunJobPayload.model_validate(payload)
+            return
+        except ValidationError as exc:
+            raise JobValidationError(exc.errors()[0]["msg"]) from exc
+
+    raise JobValidationError("Unsupported restore job type.")
 
 
 def _validate_template_deploy_payload(payload: dict[str, Any]) -> None:

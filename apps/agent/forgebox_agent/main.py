@@ -9,6 +9,7 @@ from forgebox_agent.host_info import AgentHostInfo, collect_host_info
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
 from forgebox_agent.jobs import AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot, collect_metrics
+from forgebox_agent.restore import LocalRestoreExecutor
 from forgebox_agent.runtime import AgentLoopSchedule, DockerComposeRuntimeAdapter, RuntimeCapabilities
 from forgebox_agent.system_info import AgentSystemInfo, get_system_info
 
@@ -48,6 +49,14 @@ class ForgeBoxAgentApp:
                 backup_root=self.settings.forgebox_backup_root,
                 runtime_dir=self.settings.forgebox_agent_runtime_dir,
                 compression=self.settings.forgebox_backup_compression,
+            ),
+            restore_executor=LocalRestoreExecutor(
+                backup_root=self.settings.forgebox_backup_root,
+                runtime_dir=self.settings.forgebox_agent_runtime_dir,
+                runtime_adapter=DockerComposeRuntimeAdapter(
+                    enabled=self.settings.forgebox_enable_docker_compose_runtime,
+                    runtime_dir=self.settings.forgebox_agent_runtime_dir,
+                ),
             ),
             logger=self.logger,
         )

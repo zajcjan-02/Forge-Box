@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -6,6 +7,7 @@ import pytest
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob, AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot
+from forgebox_agent.restore import RestoreExecutionContext, RestoreResult
 from forgebox_agent.runtime import RuntimeActionResult
 
 
@@ -1185,3 +1187,271 @@ def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
 
     assert "stderr: bind: address already in use" in client.logs
     assert client.failures == ["Template deploy failed. bind: address already in use"]
+
+
+def test_restore_job_runner_completes_with_restore_context_and_restore_run_routes() -> None:
+    backup_run_id = uuid4()
+    restore_run_id = uuid4()
+    source_deployment_id = uuid4()
+    target_agent_id = uuid4()
+    target_node_id = uuid4()
+    job_id = str(uuid4())
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.logs: list[str] = []
+            self.restore_starts: list[tuple[str, str]] = []
+            self.restore_completions: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="restore.deployment.create_new",
+                payload={
+                    "restore_run_id": str(restore_run_id),
+                    "backup_run_id": str(backup_run_id),
+                    "new_deployment_name": "whoami-restored",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id_raw: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id_raw: str, level: str, message: str):
+            self.logs.append(message)
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id_raw: str, result: dict[str, object]):
+            raise AssertionError("generic complete_job should not be called for restore runs")
+
+        def fail_job(self, identity: AgentIdentity, job_id_raw: str, error_message: str):
+            raise AssertionError("generic fail_job should not be called for restore runs")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            raise AssertionError("get_backup_run_context should not be called")
+
+        def complete_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, result):
+            raise AssertionError("complete_backup_run should not be called")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be called")
+
+        def get_restore_run_context(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            assert restore_run_id_raw == str(restore_run_id)
+            assert job_id_raw == job_id
+            return RestoreExecutionContext.model_validate(
+                {
+                    "restore_run_id": str(restore_run_id),
+                    "backup_run_id": str(backup_run_id),
+                    "job_id": job_id,
+                    "source_deployment_id": str(source_deployment_id),
+                    "source_deployment_name": "whoami-demo",
+                    "target_agent_id": str(target_agent_id),
+                    "target_node_id": str(target_node_id),
+                    "new_deployment_name": "whoami-restored",
+                    "restore_mode": "restore_as_new_deployment",
+                    "artifact_name": f"whoami-demo-{backup_run_id}.tar.gz",
+                    "artifact_path": f"/var/lib/forgebox-agent/backups/whoami-demo/{backup_run_id}/whoami-demo-{backup_run_id}.tar.gz",
+                    "source_deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def start_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            self.restore_starts.append((restore_run_id_raw, job_id_raw))
+            return {"status": "running"}
+
+        def complete_restore_run(
+            self,
+            identity: AgentIdentity,
+            restore_run_id_raw: str,
+            job_id_raw: str,
+            result: RestoreResult,
+        ):
+            assert restore_run_id_raw == str(restore_run_id)
+            assert job_id_raw == job_id
+            self.restore_completions.append(
+                result.model_dump(mode="json", exclude={"log_messages", "details"}, exclude_none=True)
+            )
+            return {"status": "succeeded"}
+
+        def fail_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_restore_run should not be called")
+
+        def reject_job(self, identity: AgentIdentity, job_id_raw: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRestoreExecutor:
+        def validate_backup_for_restore(self, request):
+            raise AssertionError("validate_backup_for_restore should not be called")
+
+        def restore_as_new_deployment(self, request):
+            return RestoreResult(
+                success=True,
+                message="Restored deployment created.",
+                status="succeeded",
+                restore_mode="restore_as_new_deployment",
+                backup_run_id=backup_run_id,
+                new_deployment_name="whoami-restored",
+                target_agent_id=target_agent_id,
+                restored=True,
+                runtime="docker_compose",
+                target_deployment_status="running",
+                template_id="whoami",
+                runtime_deployment_id="whoami-restored",
+                working_directory="/var/lib/forgebox-agent/runtime/compose/whoami-restored",
+                ports=[{"name": "http", "url": "http://localhost:18081"}],
+                services=[{"name": "whoami", "state": "running"}],
+                named_volumes=[],
+                volume_restore_status="skipped",
+                volume_restore_message="Volume restore is not implemented in Stage 12C.",
+                log_messages=["Validated restore artifact."],
+            )
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        restore_executor=StubRestoreExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.restore_starts == [(str(restore_run_id), job_id)]
+    assert any("Requesting restore context for run" in message for message in client.logs)
+    assert any("Validated restore artifact." in message for message in client.logs)
+    assert client.restore_completions == [
+        {
+            "success": True,
+            "message": "Restored deployment created.",
+            "status": "succeeded",
+            "restore_mode": "restore_as_new_deployment",
+            "backup_run_id": str(backup_run_id),
+            "new_deployment_name": "whoami-restored",
+            "target_agent_id": str(target_agent_id),
+            "restored": True,
+            "runtime": "docker_compose",
+            "target_deployment_status": "running",
+            "template_id": "whoami",
+            "runtime_deployment_id": "whoami-restored",
+            "working_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-restored",
+            "ports": [{"name": "http", "url": "http://localhost:18081"}],
+            "services": [{"name": "whoami", "state": "running"}],
+            "named_volumes": [],
+            "volume_restore_status": "skipped",
+            "volume_restore_message": "Volume restore is not implemented in Stage 12C.",
+        }
+    ]
+
+
+def test_restore_job_runner_fails_restore_run_safely() -> None:
+    backup_run_id = uuid4()
+    restore_run_id = uuid4()
+    source_deployment_id = uuid4()
+    target_agent_id = uuid4()
+    target_node_id = uuid4()
+    job_id = str(uuid4())
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.failures: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="restore.deployment.create_new",
+                payload={
+                    "restore_run_id": str(restore_run_id),
+                    "backup_run_id": str(backup_run_id),
+                    "new_deployment_name": "whoami-restored",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id_raw: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id_raw: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id_raw: str, result: dict[str, object]):
+            raise AssertionError("generic complete_job should not be called")
+
+        def fail_job(self, identity: AgentIdentity, job_id_raw: str, error_message: str):
+            raise AssertionError("generic fail_job should not be called")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            raise AssertionError("get_backup_run_context should not be called")
+
+        def complete_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, result):
+            raise AssertionError("complete_backup_run should not be called")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be called")
+
+        def get_restore_run_context(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            return RestoreExecutionContext.model_validate(
+                {
+                    "restore_run_id": str(restore_run_id),
+                    "backup_run_id": str(backup_run_id),
+                    "job_id": job_id,
+                    "source_deployment_id": str(source_deployment_id),
+                    "source_deployment_name": "whoami-demo",
+                    "target_agent_id": str(target_agent_id),
+                    "target_node_id": str(target_node_id),
+                    "new_deployment_name": "whoami-restored",
+                    "restore_mode": "restore_as_new_deployment",
+                    "artifact_name": f"whoami-demo-{backup_run_id}.tar.gz",
+                    "artifact_path": f"/var/lib/forgebox-agent/backups/whoami-demo/{backup_run_id}/whoami-demo-{backup_run_id}.tar.gz",
+                    "source_deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def start_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            return {"status": "running"}
+
+        def complete_restore_run(
+            self,
+            identity: AgentIdentity,
+            restore_run_id_raw: str,
+            job_id_raw: str,
+            result: RestoreResult,
+        ):
+            raise AssertionError("complete_restore_run should not be called")
+
+        def fail_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id_raw: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class ExplodingRestoreExecutor:
+        def validate_backup_for_restore(self, request):
+            raise AssertionError("validate_backup_for_restore should not be called")
+
+        def restore_as_new_deployment(self, request):
+            raise RuntimeError("fb_agent_secret restore exploded")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        restore_executor=ExplodingRestoreExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.failures == ["[redacted-token] restore exploded"]
