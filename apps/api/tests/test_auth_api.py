@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.db.session import get_engine, get_session_factory
 from app.main import create_app
 from app.models.user import User
-from app.services.auth import create_user, verify_password
+from app.services.auth import create_bootstrap_admin_if_needed, create_user, count_users, verify_password
 
 AUTH_SECRET = "stage13b-test-secret"
 TEST_DATABASE_URL = "postgresql+psycopg://forgebox:forgebox@localhost:5432/forgebox"
@@ -113,6 +113,24 @@ def test_bootstrap_admin_not_duplicated_on_restart(
     users = list(db_session.scalars(select(User)).all())
     assert len(users) == 1
     assert users[0].email == "admin@example.com"
+
+
+def test_bootstrap_admin_rejects_weak_password_without_creating_user(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", AUTH_SECRET)
+    monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
+    monkeypatch.setenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", "admin@example.com")
+    monkeypatch.setenv("FORGEBOX_BOOTSTRAP_ADMIN_PASSWORD", "short")
+    monkeypatch.setenv("FORGEBOX_BOOTSTRAP_ADMIN_NAME", "Bootstrap Admin")
+    get_settings.cache_clear()
+
+    with pytest.raises(ValueError, match="Password must be at least"):
+        create_bootstrap_admin_if_needed(db_session, get_settings())
+
+    assert count_users(db_session) == 0
 
 
 def test_login_succeeds_with_valid_credentials(

@@ -59,6 +59,7 @@ class EndpointCase:
     expected_status: int
     build_request: RequestBuilder
     assert_response: ResponseAsserter | None = None
+    allow_access_token: bool = False
     allow_raw_join_token: bool = False
     allow_raw_agent_token: bool = False
 
@@ -1363,6 +1364,7 @@ def _iter_gateway_spec_routes() -> set[tuple[str, str]]:
 def _assert_no_sensitive_json(
     value: Any,
     *,
+    allow_access_token: bool,
     allow_raw_join_token: bool,
     allow_raw_agent_token: bool,
     path: tuple[str, ...] = (),
@@ -1370,13 +1372,18 @@ def _assert_no_sensitive_json(
     if isinstance(value, dict):
         for key, item in value.items():
             key_text = str(key)
-            is_allowed_key = (allow_raw_join_token and path == () and key_text == "token") or (
+            is_allowed_key = (
+                allow_access_token and path == () and key_text == "access_token"
+            ) or (allow_raw_join_token and path == () and key_text == "token") or (
                 allow_raw_agent_token and path == () and key_text == "agent_token"
             )
             if SENSITIVE_KEY_PATTERN.search(key_text) and not is_allowed_key:
                 raise AssertionError(f"sensitive key leaked at {'.'.join(path + (key_text,))}")
+            if key_text == "access_token" and not is_allowed_key:
+                raise AssertionError(f"sensitive key leaked at {'.'.join(path + (key_text,))}")
             _assert_no_sensitive_json(
                 item,
+                allow_access_token=allow_access_token,
                 allow_raw_join_token=allow_raw_join_token,
                 allow_raw_agent_token=allow_raw_agent_token,
                 path=path + (key_text,),
@@ -1387,6 +1394,7 @@ def _assert_no_sensitive_json(
         for index, item in enumerate(value):
             _assert_no_sensitive_json(
                 item,
+                allow_access_token=allow_access_token,
                 allow_raw_join_token=allow_raw_join_token,
                 allow_raw_agent_token=allow_raw_agent_token,
                 path=path + (str(index),),
@@ -1408,6 +1416,7 @@ def _assert_no_sensitive_response(response: Response, case: EndpointCase) -> Non
     body = response.json()
     _assert_no_sensitive_json(
         body,
+        allow_access_token=case.allow_access_token,
         allow_raw_join_token=case.allow_raw_join_token,
         allow_raw_agent_token=case.allow_raw_agent_token,
     )
@@ -1626,6 +1635,7 @@ def _auth_specs() -> list[EndpointSpec]:
                         ),
                     )[1],
                     _assert_auth_login_response("admin@example.com", "admin"),
+                    allow_access_token=True,
                 ),
                 EndpointCase(
                     "uppercase_email",
@@ -1639,6 +1649,7 @@ def _auth_specs() -> list[EndpointSpec]:
                         ),
                     )[1],
                     _assert_auth_login_response("admin@example.com", "admin"),
+                    allow_access_token=True,
                 ),
                 EndpointCase(
                     "surrounding_whitespace",
@@ -1657,6 +1668,7 @@ def _auth_specs() -> list[EndpointSpec]:
                         ),
                     )[1],
                     _assert_auth_login_response("operator@example.com", "operator"),
+                    allow_access_token=True,
                 ),
                 EndpointCase(
                     "missing_password",

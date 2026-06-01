@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from uuid import UUID
 
 import jwt
@@ -19,6 +18,8 @@ from app.models.user import User
 INVALID_CREDENTIALS_MESSAGE = "Invalid credentials."
 INVALID_AUTHENTICATION_MESSAGE = "Invalid authentication credentials."
 AUTH_NOT_CONFIGURED_MESSAGE = "Authentication is not configured."
+INACTIVE_USER_TOKEN_MESSAGE = "Inactive users cannot receive access tokens."
+ACCESS_TOKEN_ALGORITHM = "HS256"
 
 _password_hasher = PasswordHasher()
 
@@ -40,6 +41,15 @@ class AuthStatus:
     auth_enabled: bool
     has_users: bool
     bootstrap_required: bool
+
+
+@dataclass(frozen=True)
+class AccessTokenClaims:
+    subject: UUID
+    email: str
+    role: str
+    issued_at: datetime
+    expires_at: datetime
 
 
 def _utc_now() -> datetime:
@@ -152,18 +162,82 @@ def _require_auth_secret(settings: Settings) -> str:
     return settings.forgebox_auth_secret_key
 
 
-def create_access_token(user: User, settings: Settings) -> tuple[str, datetime]:
-    secret = _require_auth_secret(settings)
+def _require_user_is_active_for_token(user: User) -> None:
+    if not user.is_active:
+        raise ValueError(INACTIVE_USER_TOKEN_MESSAGE)
+
+
+def build_access_token_claims(user: User, settings: Settings) -> AccessTokenClaims:
+    _require_user_is_active_for_token(user)
+
     now = _utc_now()
     expires_at = now + timedelta(minutes=settings.forgebox_auth_token_expire_minutes)
-    payload: dict[str, Any] = {
-        "sub": str(user.id),
-        "email": user.email,
-        "role": user.role,
-        "iat": now,
-        "exp": expires_at,
+    return AccessTokenClaims(
+        subject=user.id,
+        email=user.email,
+        role=user.role,
+        issued_at=now,
+        expires_at=expires_at,
+    )
+
+
+def _serialize_access_token_claims(claims: AccessTokenClaims) -> dict[str, object]:
+    return {
+        "sub": str(claims.subject),
+        "email": claims.email,
+        "role": claims.role,
+        "iat": claims.issued_at,
+        "exp": claims.expires_at,
     }
-    return jwt.encode(payload, secret, algorithm="HS256"), expires_at
+
+
+def encode_access_token_claims(claims: AccessTokenClaims, settings: Settings) -> str:
+    secret = _require_auth_secret(settings)
+    payload = _serialize_access_token_claims(claims)
+    return jwt.encode(payload, secret, algorithm=ACCESS_TOKEN_ALGORITHM)
+
+
+def decode_access_token(token: str, settings: Settings) -> AccessTokenClaims:
+    secret = _require_auth_secret(settings)
+    try:
+        payload = jwt.decode(token, secret, algorithms=[ACCESS_TOKEN_ALGORITHM])
+    except InvalidTokenError as exc:
+        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE) from exc
+
+    raw_sub = payload.get("sub")
+    raw_email = payload.get("email")
+    raw_role = payload.get("role")
+    raw_iat = payload.get("iat")
+    raw_exp = payload.get("exp")
+
+    try:
+        subject = UUID(str(raw_sub))
+        email = normalize_email(str(raw_email))
+        role = str(raw_role).strip()
+    except (TypeError, ValueError) as exc:
+        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE) from exc
+
+    if not email or not role or raw_iat is None or raw_exp is None:
+        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE)
+
+    try:
+        issued_at = datetime.fromtimestamp(float(raw_iat), tz=UTC)
+        expires_at = datetime.fromtimestamp(float(raw_exp), tz=UTC)
+    except (TypeError, ValueError, OSError) as exc:
+        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE) from exc
+
+    return AccessTokenClaims(
+        subject=subject,
+        email=email,
+        role=role,
+        issued_at=issued_at,
+        expires_at=expires_at,
+    )
+
+
+def create_access_token(user: User, settings: Settings) -> tuple[str, datetime]:
+    claims = build_access_token_claims(user, settings)
+    return encode_access_token_claims(claims, settings), claims.expires_at
 
 
 def record_login_success(db: Session, user: User) -> User:
@@ -174,19 +248,8 @@ def record_login_success(db: Session, user: User) -> User:
 
 
 def get_current_user_from_token(db: Session, token: str, settings: Settings) -> User:
-    secret = _require_auth_secret(settings)
-    try:
-        payload = jwt.decode(token, secret, algorithms=["HS256"])
-    except InvalidTokenError as exc:
-        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE) from exc
-
-    raw_sub = payload.get("sub")
-    try:
-        user_id = UUID(str(raw_sub))
-    except (TypeError, ValueError) as exc:
-        raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE) from exc
-
-    user = db.scalar(select(User).where(User.id == user_id))
+    claims = decode_access_token(token, settings)
+    user = db.scalar(select(User).where(User.id == claims.subject))
     if user is None or not user.is_active:
         raise AuthenticationError(INVALID_AUTHENTICATION_MESSAGE)
     return user

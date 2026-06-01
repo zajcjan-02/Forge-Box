@@ -16,7 +16,12 @@ from app.main import app
 from app.models.agent import Agent
 from app.models.node import Node
 from app.models.user import User
-from app.services.auth import INVALID_AUTHENTICATION_MESSAGE, create_access_token, create_user
+from app.services.auth import (
+    INACTIVE_USER_TOKEN_MESSAGE,
+    INVALID_AUTHENTICATION_MESSAGE,
+    create_access_token,
+    create_user,
+)
 from app.services.backups import create_backup_policy, create_manual_backup_run
 from app.services.deployments import create_pending_smoke_deployment
 from app.services.jobs import complete_job, mark_job_started, poll_next_job_for_agent
@@ -191,11 +196,24 @@ def test_missing_token_returns_401(configured_database: str) -> None:
     assert response.headers["www-authenticate"] == "Bearer"
 
 
-def test_malformed_authorization_header_returns_consistent_401(configured_database: str) -> None:
+@pytest.mark.parametrize(
+    "authorization_header",
+    [
+        "",
+        "Bearer",
+        "Bearer ",
+        "Token nope",
+        "Basic abc123",
+    ],
+)
+def test_malformed_authorization_header_returns_consistent_401(
+    configured_database: str,
+    authorization_header: str,
+) -> None:
     del configured_database
 
     with TestClient(app) as client:
-        response = client.get("/api/v1/system/info", headers={"Authorization": "Token nope"})
+        response = client.get("/api/v1/system/info", headers={"Authorization": authorization_header})
 
     assert response.status_code == 401
     assert response.json() == {"detail": INVALID_AUTHENTICATION_MESSAGE}
@@ -401,3 +419,99 @@ def test_human_jwt_cannot_bypass_invalid_agent_token(
         )
 
     assert response.status_code in {401, 403}
+
+
+def test_agent_token_cannot_be_used_as_human_bearer_jwt(
+    configured_database: str,
+    db_session: Session,
+) -> None:
+    del configured_database
+    _, agent_token = _create_agent(db_session, name="agent-token-as-jwt")
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/system/info", headers={"Authorization": f"Bearer {agent_token}"})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": INVALID_AUTHENTICATION_MESSAGE}
+    assert "fb_agent_" not in response.text
+
+
+def test_inactive_user_is_rejected_by_auth_dependency(
+    configured_database: str,
+    db_session: Session,
+) -> None:
+    del configured_database
+    user = create_user(
+        db_session,
+        email="inactive-auth@example.com",
+        name="Inactive Auth User",
+        password="VerySecurePassword123",
+        role=ROLE_ADMIN,
+    )
+    access_token, _ = create_access_token(user, get_settings())
+    user.is_active = False
+    db_session.commit()
+
+    with TestClient(app) as client:
+        response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {access_token}"})
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": INVALID_AUTHENTICATION_MESSAGE}
+
+
+def test_same_token_reflects_role_change_on_next_request(
+    configured_database: str,
+    db_session: Session,
+) -> None:
+    del configured_database
+    user = create_user(
+        db_session,
+        email="role-change@example.com",
+        name="Role Change User",
+        password="VerySecurePassword123",
+        role=ROLE_OPERATOR,
+    )
+    access_token, _ = create_access_token(user, get_settings())
+    headers = {"Authorization": f"Bearer {access_token}"}
+    agent, _ = _create_agent(db_session, name="role-change-agent")
+
+    with TestClient(app) as client:
+        first_response = client.post(
+            "/api/v1/jobs",
+            headers=headers,
+            json={
+                "agent_id": str(agent.id),
+                "type": "agent.ping",
+                "payload": {},
+            },
+        )
+
+        user.role = ROLE_VIEWER
+        db_session.commit()
+        second_response = client.post(
+            "/api/v1/jobs",
+            headers=headers,
+            json={
+                "agent_id": str(agent.id),
+                "type": "agent.ping",
+                "payload": {},
+            },
+        )
+
+    assert first_response.status_code == 201
+    assert second_response.status_code == 403
+    assert second_response.json() == {"detail": "Insufficient permissions."}
+
+
+def test_access_token_creation_rejects_inactive_user(db_session: Session) -> None:
+    user = create_user(
+        db_session,
+        email="inactive-token@example.com",
+        name="Inactive Token User",
+        password="VerySecurePassword123",
+        role=ROLE_ADMIN,
+        is_active=False,
+    )
+
+    with pytest.raises(ValueError, match=INACTIVE_USER_TOKEN_MESSAGE):
+        create_access_token(user, get_settings())

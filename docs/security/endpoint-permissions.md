@@ -25,6 +25,13 @@ Coverage test:
 - `apps/api/tests/test_authorization_api.py`
 - `apps/api/tests/test_endpoint_resilience_matrix.py`
 
+Stage 13D audit additions:
+
+- every non-framework route must stay classified as `public`, `human`, or `agent`
+- every `human` route must stay wired through the centralized authorization dependency
+- agent routes must not directly depend on the human current-user dependency
+- `access_token` is only allowed in the login response
+
 ## Enforcement
 
 Stage 13C enforces this inventory with a centralized dependency on versioned API routes.
@@ -231,3 +238,6 @@ Stage 13C verification should include:
 - anonymous requests to health and auth login/status routes still succeeding
 - agent telemetry and job-polling routes still working with agent tokens and without human JWT
 - the Stage 9C endpoint resilience matrix running with auth headers on protected human success cases
+- agent tokens being rejected as human Bearer tokens
+- inactive users being rejected by the auth dependency
+- same-token requests reflecting role changes from the database on the next request

@@ -804,3 +804,7 @@ def iter_agent_endpoint_permissions() -> Iterable[EndpointPermission]:
 
 def iter_human_endpoint_permissions() -> Iterable[EndpointPermission]:
     return (entry for entry in ENDPOINT_PERMISSIONS if entry.auth_classification == AUTH_CLASSIFICATION_HUMAN)
+
+
+def iter_public_endpoint_permissions() -> Iterable[EndpointPermission]:
+    return (entry for entry in ENDPOINT_PERMISSIONS if entry.auth_classification == AUTH_CLASSIFICATION_PUBLIC)

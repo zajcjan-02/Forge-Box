@@ -2,7 +2,7 @@
 
 ## Status
 
-Stage 13B implements backend human-user authentication.
+Stage 13D documents the backend auth model after Stage 13C enforcement and the Stage 13D audit/refactor pass.
 
 ForgeBox can now:
 
@@ -11,13 +11,15 @@ ForgeBox can now:
 - issue a Bearer JWT
 - return the current authenticated user
 - report safe auth setup state
-
-It still does not enforce authentication or authorization across the existing control-plane endpoints.
+- enforce authorization on human-facing API routes
+- keep agent auth on its separate join-token and agent-token path
 
 The current source of truth is:
 
 - `apps/api/app/core/authz.py`
 - `apps/api/app/core/endpoint_permissions.py`
+- `apps/api/app/api/authorization.py`
+- `apps/api/app/services/auth.py`
 
 ## Auth Domains
 
@@ -35,6 +37,8 @@ Implemented Stage 13B routes:
 - `GET /api/v1/auth/status`
 
 Stage 13B uses Bearer JWTs for API auth.
+
+Stage 13C and Stage 13D enforce human auth centrally for classified `human` routes.
 
 ### Agent Auth
 
@@ -112,14 +116,16 @@ Every application endpoint is tagged with one of these classifications:
 | Classification | Meaning |
 | --- | --- |
 | `public` | No auth planned for that route |
-| `human` | Route will later require a human session plus a permission check |
+| `human` | Route requires a human Bearer JWT plus a permission check |
 | `agent` | Route stays on the existing agent-auth path |
 
-Public routes in Stage 13A:
+Public routes:
 
 - health probes used by Docker and service monitoring
+- `POST /api/v1/auth/login`
+- `GET /api/v1/auth/status`
 
-Agent routes in Stage 13A:
+Agent routes:
 
 - registration bootstrap
 - heartbeats
@@ -127,9 +133,11 @@ Agent routes in Stage 13A:
 - job polling and job state updates
 - backup and restore agent callbacks
 
-Human routes in Stage 13A:
+Human routes:
 
 - all remaining control-plane API routes
+- `GET /api/v1/auth/me`
+- `POST /api/v1/auth/logout`
 
 ## Bootstrap Admin Contract
 
@@ -149,15 +157,16 @@ Required behavior:
 - expose a setup-required state if there are no users and no bootstrap config
 - do not support self-registration
 
-Stage 13B behavior:
+Current behavior:
 
 - if the users table is empty and all bootstrap env vars are present, startup creates an `admin` user
 - if the users table already has any row, startup does nothing
 - if the users table is empty and the bootstrap env vars are missing, startup continues and `/api/v1/auth/status` reports `bootstrap_required: true`
+- if the bootstrap password fails validation, bootstrap admin creation is rejected and no user is created
 
 ## Session Strategy
 
-Stage 13B implements the first step of this direction:
+Current session behavior:
 
 - primary API auth: `Authorization: Bearer <jwt>`
 - logout is stateless and does not blacklist tokens
@@ -170,6 +179,13 @@ Relevant env vars:
 - `FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES`
 
 Docker Compose currently provides a development secret by default. That value is only for local development and must be changed in real deployments.
+
+Token policy notes:
+
+- JWT subject is authoritative for identity lookup
+- authorization decisions use the current database role, not the role claim embedded in the JWT
+- if a user role changes, the next request with the same token sees the new role
+- access tokens are not issued for inactive users
 
 ## Password Policy
 
@@ -228,10 +244,8 @@ Persistence and UI for those events are out of scope in Stage 13A.
 
 ## Not Yet Implemented
 
-Current limitations after Stage 13B:
+Current limitations after Stage 13D:
 
-- route middleware
-- endpoint enforcement
 - frontend login flows
 - refresh tokens
 - OAuth or OIDC
