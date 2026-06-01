@@ -10,6 +10,7 @@ from app.main import app
 from app.models.node import Node
 from app.models.node_host_info import NodeHostInfo
 from app.models.node_metric_snapshot import NodeMetricSnapshot
+from app.models.user import User
 from app.services.local_node import LOCAL_NODE_NAME
 
 TEST_DATABASE_URL = os.getenv(
@@ -21,6 +22,11 @@ TEST_DATABASE_URL = os.getenv(
 @pytest.fixture
 def configured_database(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", "test-auth-secret")
+    monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_NAME", raising=False)
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_session_factory.cache_clear()
@@ -35,6 +41,7 @@ def clean_nodes(configured_database: str):
     session_factory = get_session_factory()
 
     with session_factory() as session:
+        session.execute(delete(User))
         session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))
@@ -43,6 +50,7 @@ def clean_nodes(configured_database: str):
     yield
 
     with session_factory() as session:
+        session.execute(delete(User))
         session.execute(delete(NodeHostInfo))
         session.execute(delete(NodeMetricSnapshot))
         session.execute(delete(Node))

@@ -13,11 +13,15 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
+from app.core.endpoint_permissions import AUTH_CLASSIFICATION_HUMAN, get_endpoint_permission
 from app.main import app
 from app.models.agent import Agent
 from app.models.gateway_route import GatewayRoute
 from app.models.node import Node
 from app.models.node_metric_snapshot import NodeMetricSnapshot
+from app.models.user import User
+from app.services.auth import create_user
 from app.services.app_templates import create_template_deployment_job
 from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.gateway_runtime import GatewayHealth
@@ -158,6 +162,53 @@ def _assert_system_info(_: MatrixContext, response: Response, __: PreparedReques
     body = response.json()
     assert isinstance(body, dict)
     assert set(body) == {"name", "stage", "version"}
+
+
+def _assert_auth_login_response(expected_email: str, expected_role: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {"access_token", "token_type", "expires_at", "user"}
+        assert isinstance(body["access_token"], str)
+        assert body["token_type"] == "bearer"
+        assert isinstance(body["expires_at"], str)
+        assert body["user"]["email"] == expected_email
+        assert body["user"]["role"] == expected_role
+        assert "password_hash" not in body
+
+    return _assert
+
+
+def _assert_auth_user_read(expected_email: str, expected_role: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {"id", "email", "name", "role"}
+        assert body["email"] == expected_email
+        assert body["role"] == expected_role
+        assert "password_hash" not in body
+
+    return _assert
+
+
+def _assert_auth_logout(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.json() == {"status": "ok"}
+
+
+def _assert_auth_status(
+    *,
+    auth_enabled: bool,
+    has_users: bool,
+    bootstrap_required: bool,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        assert response.json() == {
+            "auth_enabled": auth_enabled,
+            "has_users": has_users,
+            "bootstrap_required": bootstrap_required,
+        }
+
+    return _assert
 
 
 def _assert_join_token_created(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
@@ -684,16 +735,45 @@ class MatrixContext:
         self.client = client
         self.db_session = db_session
         self.monkeypatch = monkeypatch
+        self._cached_human_auth_headers: dict[str, dict[str, str]] = {}
 
-    def request(self, method: str, prepared: PreparedRequest) -> Response:
+    def request(self, spec: EndpointSpec, prepared: PreparedRequest) -> Response:
         kwargs: dict[str, Any] = {}
         if prepared.params is not None:
             kwargs["params"] = dict(prepared.params)
-        if prepared.headers is not None:
-            kwargs["headers"] = dict(prepared.headers)
+        headers = self._headers_for_request(spec, prepared)
+        if headers is not None:
+            kwargs["headers"] = headers
         if prepared.json is not UNSET:
             kwargs["json"] = prepared.json
-        return self.client.request(method, prepared.path, **kwargs)
+        return self.client.request(spec.method, prepared.path, **kwargs)
+
+    def _headers_for_request(self, spec: EndpointSpec, prepared: PreparedRequest) -> dict[str, str] | None:
+        headers = dict(prepared.headers or {})
+        endpoint_permission = get_endpoint_permission(spec.method, spec.path_template)
+        assert endpoint_permission is not None, f"Missing endpoint permission for {spec.method} {spec.path_template}"
+
+        if (
+            endpoint_permission.auth_classification == AUTH_CLASSIFICATION_HUMAN
+            and not any(header_name.lower() == "authorization" for header_name in headers)
+        ):
+            headers.update(self._default_human_auth_headers())
+
+        return headers or None
+
+    def _default_human_auth_headers(self) -> dict[str, str]:
+        cached_headers = self._cached_human_auth_headers.get("admin")
+        if cached_headers is not None:
+            return dict(cached_headers)
+
+        headers = self.auth_header_for_user(
+            email="matrix-admin@example.com",
+            password="VerySecurePassword123",
+            name="Matrix Admin",
+            role="admin",
+        )
+        self._cached_human_auth_headers["admin"] = dict(headers)
+        return dict(headers)
 
     def unique(self, prefix: str) -> str:
         return f"{prefix}-{uuid4().hex[:8]}"
@@ -768,6 +848,55 @@ class MatrixContext:
         self.db_session.commit()
         self.db_session.refresh(agent)
         return AgentFixture(id=agent.id, node_id=agent.node_id, token=raw_token, name=hostname)
+
+    def create_user_direct(
+        self,
+        *,
+        email: str | None = None,
+        password: str = "VerySecurePassword123",
+        name: str = "Auth User",
+        role: str = "admin",
+        is_active: bool = True,
+    ) -> User:
+        return create_user(
+            self.db_session,
+            email=email or f"{self.unique('user')}@example.com",
+            name=name,
+            password=password,
+            role=role,
+            is_active=is_active,
+        )
+
+    def login_user_api(
+        self,
+        *,
+        email: str = "admin@example.com",
+        password: str = "VerySecurePassword123",
+        name: str = "Admin User",
+        role: str = "admin",
+    ) -> dict[str, Any]:
+        user = self.create_user_direct(email=email, password=password, name=name, role=role)
+        response = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": user.email, "password": password},
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    def auth_header_for_user(
+        self,
+        *,
+        email: str = "admin@example.com",
+        password: str = "VerySecurePassword123",
+        name: str = "Admin User",
+        role: str = "admin",
+    ) -> dict[str, str]:
+        login = self.login_user_api(email=email, password=password, name=name, role=role)
+        return {"Authorization": f"Bearer {login['access_token']}"}
+
+    def clear_users(self) -> None:
+        self.db_session.query(User).delete()
+        self.db_session.commit()
 
     def create_job_api(
         self,
@@ -1476,6 +1605,266 @@ def _system_specs() -> list[EndpointSpec]:
                 ),
             ],
         )
+    ]
+
+
+def _auth_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/auth/login",
+            cases=[
+                EndpointCase(
+                    "default",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.create_user_direct(email="admin@example.com", password="VerySecurePassword123", name="Admin User"),
+                        _request(
+                            "/api/v1/auth/login",
+                            json={"email": "admin@example.com", "password": "VerySecurePassword123"},
+                        ),
+                    )[1],
+                    _assert_auth_login_response("admin@example.com", "admin"),
+                ),
+                EndpointCase(
+                    "uppercase_email",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.create_user_direct(email="Admin@Example.com", password="VerySecurePassword123", name="Admin User"),
+                        _request(
+                            "/api/v1/auth/login",
+                            json={"email": "ADMIN@EXAMPLE.COM", "password": "VerySecurePassword123"},
+                        ),
+                    )[1],
+                    _assert_auth_login_response("admin@example.com", "admin"),
+                ),
+                EndpointCase(
+                    "surrounding_whitespace",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.create_user_direct(
+                            email="operator@example.com",
+                            password="VerySecurePassword123",
+                            name="Operator User",
+                            role="operator",
+                        ),
+                        _request(
+                            "/api/v1/auth/login",
+                            json={"email": "  operator@example.com  ", "password": "VerySecurePassword123"},
+                        ),
+                    )[1],
+                    _assert_auth_login_response("operator@example.com", "operator"),
+                ),
+                EndpointCase(
+                    "missing_password",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/auth/login", json={"email": "admin@example.com"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_email",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/auth/login", json={"password": "VerySecurePassword123"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/auth/me",
+            cases=[
+                EndpointCase(
+                    "admin",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="admin@example.com",
+                            password="VerySecurePassword123",
+                            name="Admin User",
+                            role="admin",
+                        ),
+                        _request("/api/v1/auth/me", headers=headers),
+                    )[1],
+                    _assert_auth_user_read("admin@example.com", "admin"),
+                ),
+                EndpointCase(
+                    "operator",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="operator@example.com",
+                            password="VerySecurePassword123",
+                            name="Operator User",
+                            role="operator",
+                        ),
+                        _request("/api/v1/auth/me", headers=headers),
+                    )[1],
+                    _assert_auth_user_read("operator@example.com", "operator"),
+                ),
+                EndpointCase(
+                    "viewer",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="viewer@example.com",
+                            password="VerySecurePassword123",
+                            name="Viewer User",
+                            role="viewer",
+                        ),
+                        _request("/api/v1/auth/me", headers=headers),
+                    )[1],
+                    _assert_auth_user_read("viewer@example.com", "viewer"),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(),
+                        _request("/api/v1/auth/me", headers=headers, params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(),
+                        _request("/api/v1/auth/me", headers=headers, params={"debug": "true"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/auth/logout",
+            cases=[
+                EndpointCase(
+                    "admin",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="admin@example.com",
+                            password="VerySecurePassword123",
+                            name="Admin User",
+                            role="admin",
+                        ),
+                        _request("/api/v1/auth/logout", headers=headers),
+                    )[1],
+                    _assert_auth_logout,
+                ),
+                EndpointCase(
+                    "operator",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="operator@example.com",
+                            password="VerySecurePassword123",
+                            name="Operator User",
+                            role="operator",
+                        ),
+                        _request("/api/v1/auth/logout", headers=headers),
+                    )[1],
+                    _assert_auth_logout,
+                ),
+                EndpointCase(
+                    "viewer",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(
+                            email="viewer@example.com",
+                            password="VerySecurePassword123",
+                            name="Viewer User",
+                            role="viewer",
+                        ),
+                        _request("/api/v1/auth/logout", headers=headers),
+                    )[1],
+                    _assert_auth_logout,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(),
+                        _request("/api/v1/auth/logout", headers=headers, params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        headers := ctx.auth_header_for_user(),
+                        _request("/api/v1/auth/logout", headers=headers, params={"debug": "true"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/auth/status",
+            cases=[
+                EndpointCase(
+                    "setup_required",
+                    "success",
+                    200,
+                    lambda ctx: (ctx.clear_users(), _headers_case("/api/v1/auth/status"))[1],
+                    _assert_auth_status(auth_enabled=True, has_users=False, bootstrap_required=True),
+                ),
+                EndpointCase(
+                    "has_users",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.create_user_direct(email="admin@example.com", password="VerySecurePassword123", name="Admin User"),
+                        _headers_case("/api/v1/auth/status"),
+                    )[1],
+                    _assert_auth_status(auth_enabled=True, has_users=True, bootstrap_required=False),
+                ),
+                EndpointCase(
+                    "auth_disabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        ctx.clear_users(),
+                        ctx.monkeypatch.delenv("FORGEBOX_AUTH_SECRET_KEY", raising=False),
+                        get_settings.cache_clear(),
+                        _headers_case("/api/v1/auth/status"),
+                    )[3],
+                    _assert_auth_status(auth_enabled=False, has_users=False, bootstrap_required=True),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/auth/status", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/auth/status", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
     ]
 
 
@@ -6665,6 +7054,7 @@ def _agent_restore_specs() -> list[EndpointSpec]:
 ENDPOINT_SPECS: list[EndpointSpec] = [
     *_health_specs(),
     *_system_specs(),
+    *_auth_specs(),
     *_join_token_specs(),
     *_agent_registration_specs(),
     *_agent_mutation_specs(),
@@ -6740,7 +7130,7 @@ def test_endpoint_resilience_matrix(
 ) -> None:
     ctx = MatrixContext(client, db_session, monkeypatch)
     prepared = case.build_request(ctx)
-    response = ctx.request(spec.method, prepared)
+    response = ctx.request(spec, prepared)
 
     assert response.status_code == case.expected_status
     assert response.status_code < 500 or response.status_code == 503 == case.expected_status
@@ -6748,3 +7138,20 @@ def test_endpoint_resilience_matrix(
 
     if case.assert_response is not None:
         case.assert_response(ctx, response, prepared)
+
+
+def test_matrix_adds_auth_headers_for_human_routes(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = MatrixContext(client, db_session, monkeypatch)
+    prepared = _request("/api/v1/system/info")
+
+    headers = ctx._headers_for_request(
+        EndpointSpec(method="GET", path_template="/api/v1/system/info", cases=[]),
+        prepared,
+    )
+
+    assert headers is not None
+    assert headers["Authorization"].startswith("Bearer ")

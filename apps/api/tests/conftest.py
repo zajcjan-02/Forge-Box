@@ -6,9 +6,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
+from app.core.authz import ROLE_ADMIN
 from app.core.config import get_settings
 from app.db.session import get_engine, get_session_factory
 from app.main import app
+from app.services.auth import create_access_token, create_user
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
@@ -33,6 +35,7 @@ def _cleanup_database(session: Session) -> None:
         "nodes",
         "restore_events",
         "restore_runs",
+        "users",
     }
     existing_tables = set(inspect(session.bind).get_table_names())
     tables_to_truncate = sorted(table_names & existing_tables)
@@ -48,8 +51,13 @@ def _cleanup_database(session: Session) -> None:
 @pytest.fixture
 def configured_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", "test-auth-secret")
+    monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
     monkeypatch.delenv("FORGEBOX_ENABLE_DEV_JOIN_TOKEN", raising=False)
     monkeypatch.delenv("FORGEBOX_DEV_JOIN_TOKEN", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_NAME", raising=False)
     get_settings.cache_clear()
     get_engine.cache_clear()
     get_session_factory.cache_clear()
@@ -69,7 +77,20 @@ def db_session(configured_database: str) -> Iterator[Session]:
         _cleanup_database(session)
 
 
+def _default_admin_authorization_header(db_session: Session) -> str:
+    user = create_user(
+        db_session,
+        email="test-admin@example.com",
+        name="Test Admin",
+        password="VerySecurePassword123",
+        role=ROLE_ADMIN,
+    )
+    access_token, _ = create_access_token(user, get_settings())
+    return f"Bearer {access_token}"
+
+
 @pytest.fixture
 def client(configured_database: str, db_session: Session) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
+        test_client.headers["Authorization"] = _default_admin_authorization_header(db_session)
         yield test_client

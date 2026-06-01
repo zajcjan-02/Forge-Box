@@ -20,6 +20,11 @@ TEST_DATABASE_URL = os.getenv(
 @pytest.fixture
 def configured_database(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", "test-auth-secret")
+    monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_NAME", raising=False)
     get_settings.cache_clear()
     yield TEST_DATABASE_URL
     get_settings.cache_clear()
@@ -140,3 +145,18 @@ def test_stage12b_restore_tables_exist_after_migration(configured_database: str)
         "event_type",
         "message",
     } <= restore_event_columns
+
+
+def test_stage13b_user_table_exists_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+
+    assert inspector.has_table("users") is True
+    assert {
+        "email",
+        "name",
+        "password_hash",
+        "role",
+        "is_active",
+        "last_login_at",
+    } <= user_columns

@@ -16,6 +16,7 @@ from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.models.restore_event import RestoreEvent
 from app.models.restore_run import RestoreRun
 from app.models.system_setting import SystemSetting
+from app.models.user import User
 
 __all__ = [
     "Agent",
@@ -34,4 +35,5 @@ __all__ = [
     "RestoreEvent",
     "RestoreRun",
     "SystemSetting",
+    "User",
 ]
