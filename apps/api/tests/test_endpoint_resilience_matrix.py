@@ -547,6 +547,8 @@ def _assert_restore_run(expected_status: str | None = None) -> ResponseAsserter:
         }
         if expected_status is not None:
             assert body["status"] == expected_status
+        if expected_status == "succeeded":
+            assert body["target_deployment_id"] is not None
 
     return _assert
 
@@ -1046,7 +1048,7 @@ class MatrixContext:
         self,
         *,
         backup_state: Literal["succeeded", "verified"] = "succeeded",
-        restore_job_state: Literal["queued", "dispatched", "running", "failed"] = "queued",
+        restore_job_state: Literal["queued", "dispatched", "running", "failed", "succeeded"] = "queued",
         source_name: str | None = None,
         restore_name: str | None = None,
     ) -> tuple[AgentFixture, Any, dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -1054,10 +1056,11 @@ class MatrixContext:
             backup_state=backup_state,
             deployment_name=source_name,
         )
+        requested_restore_name = restore_name or self.unique("restore")
         restore_run = self.create_restore_as_new_api(
             backup_run_id=backup_run["backup_run"]["id"],
             target_agent_id=agent.id,
-            new_deployment_name=restore_name or self.unique("restore"),
+            new_deployment_name=requested_restore_name,
         )
 
         if restore_job_state == "dispatched":
@@ -1069,6 +1072,31 @@ class MatrixContext:
             self.dispatch_job(agent, restore_run["job"]["id"])
             self.start_job(agent, restore_run["job"]["id"])
             self.fail_job(agent, restore_run["job"]["id"], error_message="restore failed")
+        elif restore_job_state == "succeeded":
+            self.dispatch_job(agent, restore_run["job"]["id"])
+            self.start_job(agent, restore_run["job"]["id"])
+            response = self.client.post(
+                f"/api/v1/agents/restore-runs/{restore_run['restore_run']['id']}/complete",
+                json={
+                    "agent_id": str(agent.id),
+                    "agent_token": agent.token,
+                    "job_id": restore_run["job"]["id"],
+                    "result": {
+                        "message": "Restored deployment created.",
+                        "runtime": "docker_compose",
+                        "target_deployment_status": "running",
+                        "template_id": "whoami",
+                        "runtime_deployment_id": requested_restore_name,
+                        "working_directory": f"/var/lib/forgebox-agent/runtime/compose/{requested_restore_name}",
+                        "ports": [],
+                        "services": [],
+                        "named_volumes": [],
+                        "volume_restore_status": "skipped",
+                        "volume_restore_message": "Volume restore is not implemented in Stage 12C.",
+                    },
+                },
+            )
+            assert response.status_code == 200
 
         return agent, deployment, policy, backup_run, restore_run
 
@@ -4732,14 +4760,14 @@ def _restore_specs() -> list[EndpointSpec]:
                     _assert_restore_run("running"),
                 ),
                 EndpointCase(
-                    "detail_failed",
+                    "detail_succeeded",
                     "success",
                     200,
                     lambda ctx: (
-                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="failed"),
+                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="succeeded"),
                         _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}"),
                     )[1],
-                    _assert_restore_run("failed"),
+                    _assert_restore_run("succeeded"),
                 ),
                 EndpointCase(
                     "invalid_restore_run_id",
@@ -4788,11 +4816,11 @@ def _restore_specs() -> list[EndpointSpec]:
                     _assert_restore_event_list(3, expected_last_event_type="status_changed"),
                 ),
                 EndpointCase(
-                    "failed_events",
+                    "succeeded_events",
                     "success",
                     200,
                     lambda ctx: (
-                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="failed"),
+                        prepared := ctx.prepare_restore_run(backup_state="verified", restore_job_state="succeeded"),
                         _request(f"/api/v1/restore-runs/{prepared[4]['restore_run']['id']}/events"),
                     )[1],
                     _assert_restore_event_list(5, expected_last_event_type="status_changed"),

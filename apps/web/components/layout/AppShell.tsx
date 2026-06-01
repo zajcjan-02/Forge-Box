@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   { href: "/jobs", label: "Jobs" },
   { href: "/deployments", label: "Deployments" },
   { href: "/backup-policies", label: "Backups" },
+  { href: "/restore-runs", label: "Restores" },
   { href: "/gateway/routes", label: "Gateway" },
 ];
 

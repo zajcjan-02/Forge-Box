@@ -237,6 +237,64 @@ export type BackupRunJobResponse = {
   job: JobRecord;
 };
 
+export type RestoreModeValue = "restore_as_new_deployment";
+
+export type RestoreStatusValue =
+  | "pending"
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "validating"
+  | "validated"
+  | "validation_failed"
+  | "starting_restored_deployment"
+  | "unknown";
+
+export type RestoreRunRecord = {
+  id: string;
+  backup_run_id: string;
+  source_deployment_id: string;
+  target_deployment_id: string | null;
+  target_agent_id: string;
+  target_node_id: string;
+  job_id: string | null;
+  mode: RestoreModeValue;
+  new_deployment_name: string;
+  status: RestoreStatusValue;
+  artifact_name: string;
+  artifact_path: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  error_message: string | null;
+  metadata: Record<string, unknown>;
+};
+
+export type RestoreEventRecord = {
+  id: string;
+  restore_run_id: string;
+  level: string;
+  event_type: string;
+  message: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+export type RestoreRunFilters = {
+  backupRunId?: string;
+  targetAgentId?: string;
+  status?: RestoreStatusValue;
+  limit?: number;
+};
+
+export type RestoreRunJobResponse = {
+  restore_run: RestoreRunRecord;
+  job: JobRecord;
+};
+
 export type DeploymentRecord = {
   id: string;
   node_id: string;

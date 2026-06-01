@@ -7,6 +7,7 @@ const apiMocks = vi.hoisted(() => ({
   getBackupPolicy: vi.fn(),
   getDeployment: vi.fn(),
   getJob: vi.fn(),
+  getAgents: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -15,9 +16,9 @@ vi.mock("../lib/api", () => ({
   getBackupPolicy: apiMocks.getBackupPolicy,
   getDeployment: apiMocks.getDeployment,
   getJob: apiMocks.getJob,
+  getAgents: apiMocks.getAgents,
   getNodes: vi.fn(async () => []),
   getNode: vi.fn(async () => null),
-  getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
   getJobs: vi.fn(async () => []),
   getJobLogs: vi.fn(async () => []),
@@ -39,6 +40,7 @@ describe("BackupRunDetailPage", () => {
     apiMocks.getBackupPolicy.mockReset();
     apiMocks.getDeployment.mockReset();
     apiMocks.getJob.mockReset();
+    apiMocks.getAgents.mockReset();
   });
 
   it("renders artifact metadata, events, linked jobs, and safe metadata only", async () => {
@@ -107,6 +109,20 @@ describe("BackupRunDetailPage", () => {
       last_seen_at: "2026-05-29T08:00:00Z",
       removed_at: null,
     });
+    apiMocks.getAgents.mockResolvedValue([
+      {
+        id: "agent-1",
+        node_id: "node-1",
+        node_name: "simulated-node",
+        name: "simulated-agent",
+        version: "0.1.0",
+        status: "online",
+        last_seen_at: "2026-05-29T09:02:00Z",
+        registered_at: "2026-05-29T08:00:00Z",
+        created_at: "2026-05-29T08:00:00Z",
+        updated_at: "2026-05-29T09:02:00Z",
+      },
+    ]);
     apiMocks.getJob
       .mockResolvedValueOnce({
         id: "job-1",
@@ -159,6 +175,9 @@ describe("BackupRunDetailPage", () => {
     expect(screen.getByRole("button", { name: "Verify backup artifact" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "whoami-nightly" })).toHaveAttribute("href", "/backup-policies/policy-1");
     expect(screen.getByRole("link", { name: "whoami-demo" })).toHaveAttribute("href", "/deployments/deployment-1");
+    expect(screen.getByText("This creates a new deployment. It will not overwrite the original deployment.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore as new deployment" })).toBeInTheDocument();
+    expect(screen.getByLabelText("New deployment name")).toHaveValue("whoami-demo-restored");
     expect(screen.getByText("Artifact verified for [redacted-token]")).toBeInTheDocument();
     expect(screen.getByText("4.0 KB")).toBeInTheDocument();
     expect(screen.getAllByText(/redacted-key/i).length).toBeGreaterThan(0);
@@ -190,6 +209,7 @@ describe("BackupRunDetailPage", () => {
     apiMocks.getBackupPolicy.mockResolvedValue(null);
     apiMocks.getDeployment.mockResolvedValue(null);
     apiMocks.getJob.mockResolvedValue(null);
+    apiMocks.getAgents.mockResolvedValue([]);
 
     const page = await BackupRunDetailPage({
       params: Promise.resolve({ id: "run-2" }),
@@ -198,8 +218,59 @@ describe("BackupRunDetailPage", () => {
     render(page);
 
     expect(screen.getByText("Verification unavailable.")).toBeInTheDocument();
+    expect(screen.getByText("Restore unavailable.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore as new deployment" })).not.toBeInTheDocument();
     expect(screen.getByText("No linked create job recorded.")).toBeInTheDocument();
     expect(screen.getByText("No verification job recorded yet.")).toBeInTheDocument();
     expect(screen.getByText("No backup events recorded.")).toBeInTheDocument();
+  });
+
+  it("does not render the restore action for failed backup runs", async () => {
+    apiMocks.getBackupRun.mockResolvedValue({
+      id: "run-3",
+      policy_id: "policy-1",
+      deployment_id: "deployment-1",
+      agent_id: "agent-1",
+      node_id: "node-1",
+      job_id: null,
+      status: "failed",
+      artifact_name: "whoami-demo-run-3.tar.gz",
+      artifact_path: "/var/lib/forgebox-agent/backups/whoami-demo/run-3/whoami-demo-run-3.tar.gz",
+      size_bytes: 4096,
+      checksum_sha256: "a".repeat(64),
+      started_at: "2026-05-29T09:05:00Z",
+      completed_at: "2026-05-29T09:06:00Z",
+      created_at: "2026-05-29T09:05:00Z",
+      updated_at: "2026-05-29T09:06:00Z",
+      error_message: "backup failed",
+      metadata: {},
+    });
+    apiMocks.getBackupRunEvents.mockResolvedValue([]);
+    apiMocks.getBackupPolicy.mockResolvedValue(null);
+    apiMocks.getDeployment.mockResolvedValue(null);
+    apiMocks.getJob.mockResolvedValue(null);
+    apiMocks.getAgents.mockResolvedValue([
+      {
+        id: "agent-1",
+        node_id: "node-1",
+        node_name: "simulated-node",
+        name: "simulated-agent",
+        version: "0.1.0",
+        status: "online",
+        last_seen_at: "2026-05-29T09:06:00Z",
+        registered_at: "2026-05-29T08:00:00Z",
+        created_at: "2026-05-29T08:00:00Z",
+        updated_at: "2026-05-29T09:06:00Z",
+      },
+    ]);
+
+    const page = await BackupRunDetailPage({
+      params: Promise.resolve({ id: "run-3" }),
+    });
+
+    render(page);
+
+    expect(screen.getByText("Restore unavailable.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore as new deployment" })).not.toBeInTheDocument();
   });
 });

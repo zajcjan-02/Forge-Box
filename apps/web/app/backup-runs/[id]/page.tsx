@@ -2,12 +2,20 @@ import Link from "next/link";
 
 import { BackupJobActionButton } from "../../../components/backup-job-action-button";
 import { PageHeader } from "../../../components/layout/PageHeader";
+import { RestoreAsNewForm } from "../../../components/restore-as-new-form";
 import { StatusBadge } from "../../../components/status/StatusBadge";
 import { Card } from "../../../components/ui/Card";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { JsonBlock } from "../../../components/ui/JsonBlock";
-import { getBackupPolicy, getBackupRun, getBackupRunEvents, getDeployment, getJob } from "../../../lib/api";
+import {
+  getAgents,
+  getBackupPolicy,
+  getBackupRun,
+  getBackupRunEvents,
+  getDeployment,
+  getJob,
+} from "../../../lib/api";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type BackupRunDetailPageProps = {
@@ -34,6 +42,10 @@ function readMetadataString(metadata: Record<string, unknown>, key: string): str
   return typeof value === "string" && value.trim() ? value : null;
 }
 
+function buildRestoreDeploymentName(sourceName: string | null | undefined): string {
+  return sourceName ? `${sourceName}-restored` : "restored-deployment";
+}
+
 export default async function BackupRunDetailPage({ params }: BackupRunDetailPageProps) {
   const { id } = await params;
   const run = await getBackupRun(id);
@@ -50,16 +62,21 @@ export default async function BackupRunDetailPage({ params }: BackupRunDetailPag
   }
 
   const lastVerificationJobId = readMetadataString(run.metadata, "last_verification_job_id");
-  const [events, policy, deployment, linkedJob, lastVerificationJob] = await Promise.all([
+  const [events, policy, deployment, linkedJob, lastVerificationJob, agents] = await Promise.all([
     getBackupRunEvents(id),
     getBackupPolicy(run.policy_id),
     getDeployment(run.deployment_id),
     run.job_id ? getJob(run.job_id) : Promise.resolve(null),
     lastVerificationJobId ? getJob(lastVerificationJobId) : Promise.resolve(null),
+    getAgents(),
   ]);
   const canVerify =
     run.artifact_path !== null &&
     !["queued", "running", "failed", "cancelled", "verifying"].includes(run.status);
+  const canRestore =
+    run.artifact_path !== null &&
+    ["succeeded", "verified"].includes(run.status);
+  const restoreAgents = agents.filter((agent) => agent.id === run.agent_id);
 
   return (
     <div className="space-y-6">
@@ -143,21 +160,40 @@ export default async function BackupRunDetailPage({ params }: BackupRunDetailPag
             </div>
           </dl>
         </Card>
-        <Card title="Verify Artifact" description="Run a non-destructive verification job against the stored artifact.">
-          {canVerify ? (
-            <BackupJobActionButton
-              label="Verify backup artifact"
-              requestPath={`/api/backup-runs/${run.id}/verify`}
-              variant="primary"
-              successMessage="Backup verification queued."
-            />
-          ) : (
-            <EmptyState
-              title="Verification unavailable."
-              description="A completed artifact path and checksum must exist before a verify job can be queued."
-            />
-          )}
-        </Card>
+        <div className="space-y-6">
+          <Card title="Verify Artifact" description="Run a non-destructive verification job against the stored artifact.">
+            {canVerify ? (
+              <BackupJobActionButton
+                label="Verify backup artifact"
+                requestPath={`/api/backup-runs/${run.id}/verify`}
+                variant="primary"
+                successMessage="Backup verification queued."
+              />
+            ) : (
+              <EmptyState
+                title="Verification unavailable."
+                description="A completed artifact path and checksum must exist before a verify job can be queued."
+              />
+            )}
+          </Card>
+          <Card
+            title="Restore as New Deployment"
+            description="Queue a restore that creates a separate deployment without overwriting the original backup source."
+          >
+            {canRestore ? (
+              <RestoreAsNewForm
+                backupRunId={run.id}
+                agents={restoreAgents}
+                defaultDeploymentName={buildRestoreDeploymentName(deployment?.name)}
+              />
+            ) : (
+              <EmptyState
+                title="Restore unavailable."
+                description="Only succeeded or verified backup runs with a recorded artifact path can be restored."
+              />
+            )}
+          </Card>
+        </div>
       </div>
       <Card title="Linked Jobs" description="Primary create job and the most recent verification job for this run.">
         <div className="grid gap-4 md:grid-cols-2">

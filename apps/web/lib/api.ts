@@ -36,6 +36,10 @@ import type {
   NodeHostInfoRecord,
   NodeMetricSnapshot,
   NodeRecord,
+  RestoreEventRecord,
+  RestoreRunFilters,
+  RestoreRunJobResponse,
+  RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
   SystemInfo,
@@ -69,6 +73,10 @@ export type {
   NodeHostInfoRecord,
   NodeMetricSnapshot,
   NodeRecord,
+  RestoreEventRecord,
+  RestoreRunFilters,
+  RestoreRunJobResponse,
+  RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
   SystemInfo,
@@ -240,6 +248,41 @@ export async function verifyBackupRun(id: string): Promise<ApiRequestResult<Back
     },
     body: JSON.stringify({}),
   });
+}
+
+export async function createRestoreAsNew(
+  backupRunId: string,
+  targetAgentId: string,
+  newDeploymentName: string,
+): Promise<ApiRequestResult<RestoreRunJobResponse>> {
+  return requestJson<RestoreRunJobResponse>(`/api/v1/backup-runs/${backupRunId}/restore-as-new`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      target_agent_id: targetAgentId,
+      new_deployment_name: newDeploymentName,
+    }),
+  });
+}
+
+export async function getRestoreRuns(filters?: RestoreRunFilters): Promise<RestoreRunRecord[]> {
+  const suffix = buildQueryString({
+    backup_run_id: filters?.backupRunId,
+    target_agent_id: filters?.targetAgentId,
+    status: filters?.status,
+    limit: filters?.limit,
+  });
+  return fetchCollection<RestoreRunRecord>(`/api/v1/restore-runs${suffix}`);
+}
+
+export async function getRestoreRun(id: string): Promise<RestoreRunRecord | null> {
+  return fetchResource<RestoreRunRecord>(`/api/v1/restore-runs/${id}`);
+}
+
+export async function getRestoreRunEvents(id: string): Promise<RestoreEventRecord[]> {
+  return fetchCollection<RestoreEventRecord>(`/api/v1/restore-runs/${id}/events`);
 }
 
 export async function getDeployment(id: string): Promise<DeploymentRecord | null> {

@@ -20,6 +20,7 @@ describe("AppShell", () => {
       "/deployments",
     );
     expect(screen.getByRole("link", { name: "Backups" })).toHaveAttribute("href", "/backup-policies");
+    expect(screen.getByRole("link", { name: "Restores" })).toHaveAttribute("href", "/restore-runs");
     expect(screen.getByRole("link", { name: "Gateway" })).toHaveAttribute("href", "/gateway/routes");
     expect(screen.getByText("Stage 11")).toBeInTheDocument();
     expect(screen.getByText("Test content")).toBeInTheDocument();

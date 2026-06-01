@@ -53,6 +53,11 @@ function formatBytes(value: number | null): string {
   return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function readMetadataString(metadata: Record<string, unknown>, key: string): string | null {
+  const value = metadata[key];
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
 export default async function DeploymentDetailPage({ params }: DeploymentDetailPageProps) {
   const { id } = await params;
   const deployment = await getDeployment(id);
@@ -77,6 +82,10 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
   ]);
   const actions: RuntimeActionButtonConfig[] = [];
   const templateId = typeof deployment.metadata?.template_id === "string" ? deployment.metadata.template_id : null;
+  const restoredFromBackupRunId = readMetadataString(deployment.metadata, "restored_from_backup_run_id");
+  const restoredFromRestoreRunId = readMetadataString(deployment.metadata, "restored_from_restore_run_id");
+  const volumeRestoreStatus = readMetadataString(deployment.metadata, "volume_restore_status");
+  const volumeRestoreMessage = readMetadataString(deployment.metadata, "volume_restore_message");
   const lastLifecycleJob = jobs.find((job) => LIFECYCLE_JOB_TYPES.has(job.type));
 
   if (deployment.status !== "removed") {
@@ -232,6 +241,47 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
           </div>
         </Card>
       </div>
+      {restoredFromBackupRunId || restoredFromRestoreRunId ? (
+        <Card
+          title="Restore Provenance"
+          description="This deployment was created from a backup restore flow and keeps the originating backup and restore run links."
+        >
+          <dl className="grid gap-4 sm:grid-cols-2">
+            {restoredFromBackupRunId ? (
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Source backup run</dt>
+                <dd className="mt-1 text-sm text-slate-200">
+                  <Link href={`/backup-runs/${restoredFromBackupRunId}`} className="text-sky-300 hover:text-sky-200">
+                    {restoredFromBackupRunId}
+                  </Link>
+                </dd>
+              </div>
+            ) : null}
+            {restoredFromRestoreRunId ? (
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Restore run</dt>
+                <dd className="mt-1 text-sm text-slate-200">
+                  <Link href={`/restore-runs/${restoredFromRestoreRunId}`} className="text-sky-300 hover:text-sky-200">
+                    {restoredFromRestoreRunId}
+                  </Link>
+                </dd>
+              </div>
+            ) : null}
+            {volumeRestoreStatus ? (
+              <div>
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Volume restore status</dt>
+                <dd className="mt-1 text-sm text-slate-300">{volumeRestoreStatus}</dd>
+              </div>
+            ) : null}
+            {volumeRestoreMessage ? (
+              <div className="sm:col-span-2">
+                <dt className="text-xs uppercase tracking-wide text-slate-500">Volume restore notes</dt>
+                <dd className="mt-1 text-sm text-slate-300">{sanitizeTextForDisplay(volumeRestoreMessage)}</dd>
+              </div>
+            ) : null}
+          </dl>
+        </Card>
+      ) : null}
       <DeploymentGatewayRoutes
         deploymentId={deployment.id}
         deploymentName={deployment.name}

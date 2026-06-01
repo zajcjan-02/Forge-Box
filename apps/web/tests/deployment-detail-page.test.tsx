@@ -236,4 +236,49 @@ describe("DeploymentDetailPage", () => {
     expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
     expect(screen.getByText("Template ID: whoami")).toBeInTheDocument();
   });
+
+  it("renders restore provenance when the deployment came from a backup restore", async () => {
+    apiMocks.getDeployment.mockResolvedValue({
+      id: "deployment-restore",
+      node_id: "node-1",
+      agent_id: "agent-1",
+      name: "whoami-restored",
+      runtime: "docker_compose",
+      status: "running",
+      runtime_deployment_id: "whoami-restored",
+      working_directory: "/var/lib/forgebox-agent/runtime/compose/whoami-restored",
+      metadata: {
+        template_id: "whoami",
+        restored_from_backup_run_id: "backup-run-1",
+        restored_from_restore_run_id: "restore-run-1",
+        volume_restore_status: "skipped",
+        volume_restore_message: "fb_agent_secret volume restore skipped in Stage 12C.",
+      },
+      created_at: "2026-05-23T10:00:00Z",
+      updated_at: "2026-05-23T10:05:00Z",
+      last_seen_at: "2026-05-23T10:05:00Z",
+      removed_at: null,
+    });
+    apiMocks.getDeploymentEvents.mockResolvedValue([]);
+    apiMocks.getDeploymentJobs.mockResolvedValue([]);
+    apiMocks.getGatewayRoutes.mockResolvedValue([]);
+    apiMocks.getBackupPolicies.mockResolvedValue([]);
+    apiMocks.getBackupRuns.mockResolvedValue([]);
+
+    const page = await DeploymentDetailPage({
+      params: Promise.resolve({ id: "deployment-restore" }),
+    });
+
+    render(page);
+
+    expect(screen.getByRole("heading", { name: "Restore Provenance" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "backup-run-1" })).toHaveAttribute("href", "/backup-runs/backup-run-1");
+    expect(screen.getByRole("link", { name: "restore-run-1" })).toHaveAttribute(
+      "href",
+      "/restore-runs/restore-run-1",
+    );
+    expect(screen.getByText("skipped")).toBeInTheDocument();
+    expect(screen.getByText("[redacted-token] volume restore skipped in Stage 12C.")).toBeInTheDocument();
+    expect(screen.queryByText("fb_agent_secret")).not.toBeInTheDocument();
+  });
 });
