@@ -1,0 +1,267 @@
+import pytest
+
+from app.core.security import (
+    REDACTED_SECRET_VALUE,
+    contains_sensitive_key,
+    redact_sensitive_mapping,
+)
+from app.schemas.app_template import AppTemplateRead
+from app.templates.contracts import (
+    ALLOWED_SECRET_SOURCE_TYPES,
+    SECRET_SOURCE_GENERATED,
+    validate_secret_source_type,
+    validate_template_parameters,
+)
+
+
+def test_allowed_template_parameter_types_and_secret_sources_are_accepted() -> None:
+    validated = validate_template_parameters(
+        [
+            {
+                "name": "site_name",
+                "type": "string",
+                "required": True,
+                "default": "ForgeBox App",
+                "max_length": 80,
+            },
+            {
+                "name": "replica_count",
+                "type": "number",
+                "required": False,
+                "default": 2,
+            },
+            {
+                "name": "enable_tls",
+                "type": "boolean",
+                "required": False,
+                "default": True,
+            },
+            {
+                "name": "plan_tier",
+                "type": "enum",
+                "required": True,
+                "enum_values": ["small", "large"],
+                "default": "small",
+            },
+            {
+                "name": "subdomain",
+                "type": "hostname_label",
+                "required": True,
+                "default": "forgebox",
+            },
+            {
+                "name": "project_slug",
+                "type": "slug",
+                "required": True,
+                "default": "forgebox-app",
+            },
+            {
+                "name": "http_port",
+                "type": "port_from_safe_range",
+                "required": False,
+                "default": 18081,
+            },
+            {
+                "name": "admin_password",
+                "type": "secret",
+                "required": True,
+                "generated": True,
+                "secret_source": SECRET_SOURCE_GENERATED,
+            },
+        ]
+    )
+
+    assert [parameter["type"] for parameter in validated] == [
+        "string",
+        "number",
+        "boolean",
+        "enum",
+        "hostname_label",
+        "slug",
+        "port_from_safe_range",
+        "secret",
+    ]
+    assert {
+        validate_secret_source_type(source) for source in ALLOWED_SECRET_SOURCE_TYPES
+    } == ALLOWED_SECRET_SOURCE_TYPES
+
+
+@pytest.mark.parametrize(
+    ("parameter_type", "expected_message"),
+    [
+        ("custom_object", "Unsupported template parameter type"),
+        ("raw_env_map", "not allowed"),
+        ("host_path", "not allowed"),
+    ],
+)
+def test_template_parameter_contract_rejects_unknown_and_forbidden_types(
+    parameter_type: str,
+    expected_message: str,
+) -> None:
+    with pytest.raises(ValueError, match=expected_message):
+        validate_template_parameters(
+            [
+                {
+                    "name": "bad_parameter",
+                    "type": parameter_type,
+                    "required": True,
+                }
+            ]
+        )
+
+
+def test_template_parameter_contract_rejects_unsafe_and_duplicate_names() -> None:
+    with pytest.raises(ValueError, match="must match"):
+        validate_template_parameters(
+            [
+                {
+                    "name": "AdminPassword",
+                    "type": "secret",
+                    "required": True,
+                }
+            ]
+        )
+
+    with pytest.raises(ValueError, match="Duplicate template parameter name"):
+        validate_template_parameters(
+            [
+                {"name": "site_name", "type": "string", "required": True},
+                {"name": "site_name", "type": "string", "required": False},
+            ]
+        )
+
+
+def test_template_parameter_contract_rejects_secret_defaults_and_unknown_secret_sources() -> None:
+    with pytest.raises(ValueError, match="default plaintext values"):
+        validate_template_parameters(
+            [
+                {
+                    "name": "admin_password",
+                    "type": "secret",
+                    "required": True,
+                    "default": "plaintext",
+                }
+            ]
+        )
+
+    with pytest.raises(ValueError, match="Unsupported secret source type"):
+        validate_template_parameters(
+            [
+                {
+                    "name": "admin_password",
+                    "type": "secret",
+                    "required": True,
+                    "secret_source": "vault",
+                }
+            ]
+        )
+
+    with pytest.raises(ValueError, match="must not include runtime value fields"):
+        validate_template_parameters(
+            [
+                {
+                    "name": "admin_password",
+                    "type": "secret",
+                    "required": True,
+                    "value": "plaintext-secret",
+                }
+            ]
+        )
+
+
+def test_redact_sensitive_mapping_redacts_nested_secret_values() -> None:
+    redacted = redact_sensitive_mapping(
+        {
+            "service": {
+                "admin_password": "super-secret",
+                "nested": [
+                    {"api_key": "abc123"},
+                    {"joinToken": "join-me"},
+                ],
+            }
+        }
+    )
+
+    assert redacted == {
+        "service": {
+            "admin_password": REDACTED_SECRET_VALUE,
+            "nested": [
+                {"api_key": REDACTED_SECRET_VALUE},
+                {"joinToken": REDACTED_SECRET_VALUE},
+            ],
+        }
+    }
+
+
+def test_redact_sensitive_mapping_does_not_redact_harmless_keys() -> None:
+    payload = {
+        "tokenizer": "bpe",
+        "secretary": "ops",
+        "api_version": "v1",
+    }
+
+    assert contains_sensitive_key("tokenizer") is False
+    assert contains_sensitive_key("secretary") is False
+    assert redact_sensitive_mapping(payload) == payload
+
+
+def test_template_metadata_response_does_not_include_secret_values() -> None:
+    template = AppTemplateRead(
+        id="parameterized-secret-template",
+        name="Parameterized Secret Template",
+        version="1.0.0",
+        description="Template used to verify Stage 14A metadata contracts.",
+        runtime="docker_compose",
+        category="testing",
+        is_builtin=True,
+        is_deployable=True,
+        requires={
+            "docker": True,
+            "compose": True,
+            "minimum_memory_mb": 64,
+        },
+        default_ports=[
+            {
+                "name": "http",
+                "container_port": 80,
+                "host_port": 18091,
+                "protocol": "tcp",
+            }
+        ],
+        parameters=[
+            {
+                "name": "site_name",
+                "type": "string",
+                "required": True,
+                "default": "ForgeBox",
+                "max_length": 80,
+            },
+            {
+                "name": "admin_password",
+                "type": "secret",
+                "required": True,
+                "generated": True,
+                "secret_source": SECRET_SOURCE_GENERATED,
+            },
+        ],
+    )
+    response = template.model_dump(mode="json")
+
+    assert response["parameters"] == [
+        {
+            "name": "site_name",
+            "type": "string",
+            "required": True,
+            "default": "ForgeBox",
+            "max_length": 80,
+        },
+        {
+            "name": "admin_password",
+            "type": "secret",
+            "required": True,
+            "generated": True,
+            "secret_source": SECRET_SOURCE_GENERATED,
+        },
+    ]
+    assert "value" not in response["parameters"][1]
+    assert "default" not in response["parameters"][1]

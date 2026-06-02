@@ -3,6 +3,11 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 
 type RuntimeActionKind =
@@ -43,16 +48,6 @@ type ActionSuccessState = {
   deploymentId: string | null;
 };
 
-function getErrorMessage(payload: unknown, fallback: string): string {
-  if (payload && typeof payload === "object") {
-    const candidate = payload as { error?: unknown };
-    if (typeof candidate.error === "string") {
-      return candidate.error;
-    }
-  }
-  return fallback;
-}
-
 export function RuntimeActionButtons({ actions }: RuntimeActionButtonsProps) {
   const [pendingAction, setPendingAction] = useState<RuntimeActionKind | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -64,19 +59,20 @@ export function RuntimeActionButtons({ actions }: RuntimeActionButtonsProps) {
     setSuccessState(null);
 
     try {
-      const response = await fetch(config.requestPath, {
+      const response = await authenticatedFetch(config.requestPath, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(config.requestBody ?? {}),
       });
-      const payload = (await response.json().catch(() => null)) as
+      const payload = await parseJsonResponse<
         | { error?: string; job?: { id?: string }; deployment?: { id?: string } }
-        | null;
+        | null
+      >(response);
 
       if (!response.ok) {
-        setErrorMessage(getErrorMessage(payload, "Runtime action failed."));
+        setErrorMessage(extractAuthErrorMessage(payload, "Runtime action failed.", response.status));
         return;
       }
 

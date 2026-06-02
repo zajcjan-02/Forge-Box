@@ -6,6 +6,11 @@ import type { FormEvent } from "react";
 import { useState } from "react";
 
 import type { AgentRecord, RestoreRunJobResponse } from "../lib/api";
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 import { EmptyState } from "./ui/EmptyState";
 
@@ -58,7 +63,7 @@ export function RestoreAsNewForm({
     setResult(null);
 
     try {
-      const response = await fetch(`/api/backup-runs/${backupRunId}/restore-as-new`, {
+      const response = await authenticatedFetch(`/api/backup-runs/${backupRunId}/restore-as-new`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -68,12 +73,13 @@ export function RestoreAsNewForm({
           newDeploymentName: trimmedDeploymentName,
         }),
       });
-      const payload = (await response.json().catch(() => null)) as
+      const payload = await parseJsonResponse<
         | (RestoreRunJobResponse & { error?: string })
-        | null;
+        | null
+      >(response);
 
       if (!response.ok || !payload) {
-        setErrorMessage(payload?.error ?? "Restore request failed.");
+        setErrorMessage(extractAuthErrorMessage(payload, "Restore request failed.", response.status));
         return;
       }
 

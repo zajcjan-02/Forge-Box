@@ -731,6 +731,83 @@ def _assert_latest_runtime_capabilities(_: MatrixContext, response: Response, __
     }
 
 
+def _assert_secret_read(
+    *,
+    expected_name: str | None = None,
+    secret_id_meta_key: str | None = None,
+    plaintext_meta_key: str | None = None,
+    expect_deleted: bool | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {
+            "id",
+            "name",
+            "scope",
+            "description",
+            "metadata",
+            "created_at",
+            "updated_at",
+            "last_used_at",
+            "deleted_at",
+        }
+        assert body["scope"] == "global"
+        assert isinstance(body["metadata"], dict)
+        assert "value" not in body
+        assert "encrypted_value" not in body
+        assert "token_hash" not in body
+        if expected_name is not None:
+            assert body["name"] == expected_name
+        if secret_id_meta_key is not None:
+            assert body["id"] == prepared.meta[secret_id_meta_key]
+        if plaintext_meta_key is not None:
+            assert prepared.meta[plaintext_meta_key] not in response.text
+        if expect_deleted is True:
+            assert isinstance(body["deleted_at"], str)
+        elif expect_deleted is False:
+            assert body["deleted_at"] is None
+
+    return _assert
+
+
+def _assert_secret_list(
+    *,
+    exact_length: int | None = None,
+    expected_names: Sequence[str] | None = None,
+    plaintext_values: Sequence[str] | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if exact_length is not None:
+            assert len(body) == exact_length
+        if expected_names is not None:
+            assert [item["name"] for item in body] == list(expected_names)
+        for item in body:
+            assert set(item) == {
+                "id",
+                "name",
+                "scope",
+                "description",
+                "metadata",
+                "created_at",
+                "updated_at",
+                "last_used_at",
+                "deleted_at",
+            }
+            assert item["scope"] == "global"
+            assert isinstance(item["metadata"], dict)
+            assert "value" not in item
+            assert "encrypted_value" not in item
+            assert "token_hash" not in item
+            assert item["deleted_at"] is None
+        for plaintext_value in plaintext_values or ():
+            assert plaintext_value not in response.text
+
+    return _assert
+
+
 class MatrixContext:
     def __init__(self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
         self.client = client
@@ -894,6 +971,26 @@ class MatrixContext:
     ) -> dict[str, str]:
         login = self.login_user_api(email=email, password=password, name=name, role=role)
         return {"Authorization": f"Bearer {login['access_token']}"}
+
+    def create_secret_api(
+        self,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        value: str | None = None,
+        scope: str = "global",
+    ) -> dict[str, Any]:
+        payload = {
+            "name": name or self.unique("secret"),
+            "value": value or f"{self.unique('secret-value')}-plaintext",
+            "scope": scope,
+        }
+        if description is not None:
+            payload["description"] = description
+
+        response = self.client.post("/api/v1/secrets", json=payload)
+        assert response.status_code == 201
+        return response.json()
 
     def clear_users(self) -> None:
         self.db_session.query(User).delete()
@@ -3086,6 +3183,374 @@ def _app_template_specs() -> list[EndpointSpec]:
                         "/api/v1/app-templates/whoami/deploy",
                         json={"agent_id": "not-a-uuid", "deployment_name": "whoami-demo"},
                     ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _secret_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/secrets",
+            cases=[
+                EndpointCase(
+                    "basic",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        _request(
+                            "/api/v1/secrets",
+                            json={
+                                "name": name,
+                                "value": plaintext,
+                                "scope": "global",
+                            },
+                            meta={"name": name, "plaintext": plaintext},
+                        ),
+                    )[2],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "with_description",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        _request(
+                            "/api/v1/secrets",
+                            json={
+                                "name": name,
+                                "description": "Matrix secret description",
+                                "value": plaintext,
+                                "scope": "global",
+                            },
+                            meta={"name": name, "plaintext": plaintext},
+                        ),
+                    )[2],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "different_name",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        _request(
+                            "/api/v1/secrets",
+                            json={
+                                "name": name,
+                                "description": "Second matrix secret",
+                                "value": plaintext,
+                                "scope": "global",
+                            },
+                            meta={"name": name, "plaintext": plaintext},
+                        ),
+                    )[2],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "missing_value",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/secrets",
+                        json={
+                            "name": ctx.unique("secret"),
+                            "description": "Missing value field",
+                            "scope": "global",
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_name",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/secrets",
+                        json={
+                            "name": "Invalid Name",
+                            "value": "matrix-invalid-name-secret",
+                            "scope": "global",
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/secrets",
+            cases=[
+                EndpointCase(
+                    "single_secret",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        ctx.create_secret_api(name=secret_name, value=plaintext),
+                        _request(
+                            "/api/v1/secrets",
+                            meta={"plaintext_values": [plaintext], "expected_names": [secret_name]},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_list(
+                        exact_length=1,
+                        expected_names=prepared.meta["expected_names"],
+                        plaintext_values=prepared.meta["plaintext_values"],
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        first_name := ctx.unique("secret"),
+                        first_plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        ctx.create_secret_api(name=first_name, value=first_plaintext),
+                        second_name := ctx.unique("secret"),
+                        second_plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        ctx.create_secret_api(name=second_name, value=second_plaintext),
+                        _request(
+                            "/api/v1/secrets",
+                            headers={"accept": "application/json"},
+                            meta={
+                                "plaintext_values": [first_plaintext, second_plaintext],
+                                "expected_names": [second_name, first_name],
+                            },
+                        ),
+                    )[6],
+                    lambda ctx, response, prepared: _assert_secret_list(
+                        exact_length=2,
+                        expected_names=prepared.meta["expected_names"],
+                        plaintext_values=prepared.meta["plaintext_values"],
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "limit_one",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        first_name := ctx.unique("secret"),
+                        ctx.create_secret_api(name=first_name, value=f"{ctx.unique('secret-value')}-plaintext"),
+                        second_name := ctx.unique("secret"),
+                        second_plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        ctx.create_secret_api(name=second_name, value=second_plaintext),
+                        _request(
+                            "/api/v1/secrets",
+                            params={"limit": 1},
+                            headers={"accept": "*/*"},
+                            meta={"plaintext_values": [second_plaintext], "expected_names": [second_name]},
+                        ),
+                    )[5],
+                    lambda ctx, response, prepared: _assert_secret_list(
+                        exact_length=1,
+                        expected_names=prepared.meta["expected_names"],
+                        plaintext_values=prepared.meta["plaintext_values"],
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/secrets", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_limit",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/secrets", params={"limit": 0}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/secrets/{secret_id}",
+            cases=[
+                EndpointCase(
+                    "default",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, description="Detail matrix secret", value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            headers={"accept": "application/json"},
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            headers={"accept": "*/*"},
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=False,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "invalid_secret_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/secrets/{secret_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        secret := ctx.create_secret_api(),
+                        _request(f"/api/v1/secrets/{secret['id']}", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="DELETE",
+            path_template="/api/v1/secrets/{secret_id}",
+            cases=[
+                EndpointCase(
+                    "default",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=True,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, description="Delete matrix secret", value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            headers={"accept": "application/json"},
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=True,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        secret_name := ctx.unique("secret"),
+                        plaintext := f"{ctx.unique('secret-value')}-plaintext",
+                        secret := ctx.create_secret_api(name=secret_name, value=plaintext),
+                        _request(
+                            f"/api/v1/secrets/{secret['id']}",
+                            headers={"accept": "*/*"},
+                            meta={"secret_id": secret["id"], "plaintext": plaintext, "name": secret_name},
+                        ),
+                    )[3],
+                    lambda ctx, response, prepared: _assert_secret_read(
+                        expected_name=prepared.meta["name"],
+                        secret_id_meta_key="secret_id",
+                        plaintext_meta_key="plaintext",
+                        expect_deleted=True,
+                    )(ctx, response, prepared),
+                ),
+                EndpointCase(
+                    "invalid_secret_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/secrets/{secret_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        secret := ctx.create_secret_api(),
+                        _request(f"/api/v1/secrets/{secret['id']}", params={"unexpected": "1"}),
+                    )[1],
                     _assert_bad_request,
                 ),
             ],
@@ -7075,6 +7540,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_restore_specs(),
     *_agent_read_specs(),
     *_app_template_specs(),
+    *_secret_specs(),
     *_job_specs(),
     *_node_specs(),
     *_deployment_specs(),

@@ -2,6 +2,7 @@ from app.core.authz import (
     PERMISSION_DEPLOYMENTS_MANAGE,
     PERMISSION_JOBS_MANAGE,
     PERMISSION_RESTORES_MANAGE,
+    PERMISSION_SECRETS_MANAGE,
     PERMISSION_USERS_MANAGE,
     PERMISSION_WILDCARD,
     ROLE_ADMIN,
@@ -22,6 +23,7 @@ def test_operator_has_expected_manage_permissions() -> None:
     assert has_permission(ROLE_OPERATOR, PERMISSION_DEPLOYMENTS_MANAGE) is True
     assert has_permission(ROLE_OPERATOR, PERMISSION_JOBS_MANAGE) is True
     assert has_permission(ROLE_OPERATOR, PERMISSION_RESTORES_MANAGE) is True
+    assert has_permission(ROLE_OPERATOR, PERMISSION_SECRETS_MANAGE) is True
 
 
 def test_operator_cannot_manage_users() -> None:

@@ -15,6 +15,7 @@ from app.api.v1.jobs import router as jobs_router
 from app.api.v1.nodes import router as nodes_router
 from app.api.v1.restore import router as restore_router
 from app.api.v1.runtime import router as runtime_router
+from app.api.v1.secrets import router as secrets_router
 from app.api.v1.system import router as system_router
 
 api_router = APIRouter()
@@ -26,6 +27,7 @@ api_router.include_router(agent_jobs_router)
 api_router.include_router(agent_restores_router)
 api_router.include_router(agents_router)
 api_router.include_router(app_templates_router)
+api_router.include_router(secrets_router)
 api_router.include_router(backup_router)
 api_router.include_router(restore_router)
 api_router.include_router(deployments_router)

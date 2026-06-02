@@ -1,9 +1,64 @@
 import { render, screen } from "@testing-library/react";
+import { waitFor } from "@testing-library/react";
+import { vi } from "vitest";
+
+const {
+  getCurrentUser,
+  logout,
+  pathnameMock,
+  replace,
+  refresh,
+} = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  logout: vi.fn(),
+  pathnameMock: vi.fn(),
+  replace: vi.fn(),
+  refresh: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => pathnameMock(),
+  useRouter: () => ({
+    replace,
+    refresh,
+  }),
+}));
+
+vi.mock("../lib/auth-client", () => ({
+  getCurrentUser,
+  logout,
+}));
+
+vi.mock("../lib/auth-session", () => ({
+  getAccessToken: () => "token-123",
+  getStoredCurrentUser: () => ({
+    id: "user-1",
+    email: "operator@example.com",
+    name: "Operator One",
+    role: "operator",
+  }),
+}));
 
 import { AppShell } from "../components/layout/AppShell";
 
 describe("AppShell", () => {
-  it("renders the primary navigation links", () => {
+  beforeEach(() => {
+    pathnameMock.mockReset();
+    getCurrentUser.mockReset();
+    logout.mockReset();
+    replace.mockReset();
+    refresh.mockReset();
+    pathnameMock.mockReturnValue("/");
+    getCurrentUser.mockResolvedValue({
+      id: "user-1",
+      email: "operator@example.com",
+      name: "Operator One",
+      role: "operator",
+    });
+    logout.mockResolvedValue({ data: { status: "ok" }, error: null, status: 200 });
+  });
+
+  it("renders navigation and the current authenticated user without showing token values", async () => {
     render(
       <AppShell>
         <div>Test content</div>
@@ -22,7 +77,28 @@ describe("AppShell", () => {
     expect(screen.getByRole("link", { name: "Backups" })).toHaveAttribute("href", "/backup-policies");
     expect(screen.getByRole("link", { name: "Restores" })).toHaveAttribute("href", "/restore-runs");
     expect(screen.getByRole("link", { name: "Gateway" })).toHaveAttribute("href", "/gateway/routes");
-    expect(screen.getByText("Stage 11")).toBeInTheDocument();
+    expect(screen.getByText("Stage 13")).toBeInTheDocument();
+    expect(screen.getByText("Auth Required")).toBeInTheDocument();
     expect(screen.getByText("Test content")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("Operator One")).toBeInTheDocument();
+    });
+    expect(screen.getByText("operator@example.com")).toBeInTheDocument();
+    expect(screen.getByText("operator")).toBeInTheDocument();
+    expect(screen.queryByText("token-123")).not.toBeInTheDocument();
+  });
+
+  it("does not render the shell chrome on the login route", () => {
+    pathnameMock.mockReturnValue("/login");
+
+    render(
+      <AppShell>
+        <div>Login content</div>
+      </AppShell>,
+    );
+
+    expect(screen.getByText("Login content")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Dashboard" })).not.toBeInTheDocument();
   });
 });

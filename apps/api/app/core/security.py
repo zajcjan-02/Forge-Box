@@ -4,11 +4,27 @@ from typing import Any
 
 REDACTED_KEY_TEMPLATE = "[redacted-key-{index}]"
 REDACTED_TOKEN = "[redacted-token]"
+REDACTED_SECRET_VALUE = "[REDACTED]"
 TOKEN_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
 SENSITIVE_JSON_KEY_PATTERN = re.compile(
     r"(token|hash|password|secret|credential|api[_-]?key|private[_-]?key)",
     re.IGNORECASE,
 )
+_CAMEL_CASE_BOUNDARY_PATTERN = re.compile(r"([a-z0-9])([A-Z])")
+_KEY_SPLIT_PATTERN = re.compile(r"[^a-z0-9]+")
+_SENSITIVE_SINGLE_PART_KEYS = {
+    "token",
+    "secret",
+    "password",
+    "credential",
+}
+_SENSITIVE_MULTI_PART_KEYS = {
+    ("api", "key"),
+    ("private", "key"),
+    ("agent", "token"),
+    ("join", "token"),
+    ("token", "hash"),
+}
 
 BLOCKED_RUNTIME_PAYLOAD_KEYS = {
     "command",
@@ -40,6 +56,37 @@ def sanitize_text(value: str, *, max_length: int | None = None) -> str:
     return sanitized
 
 
+def contains_sensitive_key(key: object) -> bool:
+    parts = _key_parts(key)
+    if not parts:
+        return False
+    if any(part in _SENSITIVE_SINGLE_PART_KEYS for part in parts):
+        return True
+    return any((parts[index], parts[index + 1]) in _SENSITIVE_MULTI_PART_KEYS for index in range(len(parts) - 1))
+
+
+def redact_sensitive_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return redact_sensitive_mapping(value)
+    if isinstance(value, list):
+        return [redact_sensitive_value(item) for item in value]
+    return value
+
+
+def redact_sensitive_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
+    if value is None:
+        return {}
+
+    redacted: dict[str, Any] = {}
+    for raw_key, item in value.items():
+        key = str(raw_key)
+        if contains_sensitive_key(key):
+            redacted[key] = REDACTED_SECRET_VALUE
+            continue
+        redacted[key] = redact_sensitive_value(item)
+    return redacted
+
+
 def sanitize_json_value(value: Any) -> Any:
     if isinstance(value, str):
         return sanitize_text(value)
@@ -63,3 +110,11 @@ def sanitize_json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
             key = REDACTED_KEY_TEMPLATE.format(index=redacted_key_count)
         sanitized[key] = sanitize_json_value(item)
     return sanitized
+
+
+def _key_parts(key: object) -> list[str]:
+    candidate = str(key).strip()
+    if not candidate:
+        return []
+    normalized = _CAMEL_CASE_BOUNDARY_PATTERN.sub(r"\1_\2", candidate)
+    return [part for part in _KEY_SPLIT_PATTERN.split(normalized.lower()) if part]

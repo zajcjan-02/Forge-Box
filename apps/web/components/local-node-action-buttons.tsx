@@ -3,6 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 
 type LocalNodeAction = "refresh-host-info" | "refresh-metrics";
@@ -16,16 +21,6 @@ type LocalNodeActionButtonsProps = {
   actions: LocalNodeActionButtonConfig[];
 };
 
-function getErrorMessage(payload: unknown, fallback: string): string {
-  if (payload && typeof payload === "object") {
-    const candidate = payload as { error?: unknown };
-    if (typeof candidate.error === "string") {
-      return candidate.error;
-    }
-  }
-  return fallback;
-}
-
 export function LocalNodeActionButtons({ actions }: LocalNodeActionButtonsProps) {
   const router = useRouter();
   const [pendingAction, setPendingAction] = useState<LocalNodeAction | null>(null);
@@ -36,13 +31,13 @@ export function LocalNodeActionButtons({ actions }: LocalNodeActionButtonsProps)
     setErrorMessage(null);
 
     try {
-      const response = await fetch(`/api/node-actions/${config.action}`, {
+      const response = await authenticatedFetch(`/api/node-actions/${config.action}`, {
         method: "POST",
       });
-      const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+      const payload = await parseJsonResponse<{ error?: string } | null>(response);
 
       if (!response.ok) {
-        setErrorMessage(getErrorMessage(payload, "Node action failed."));
+        setErrorMessage(extractAuthErrorMessage(payload, "Node action failed.", response.status));
         return;
       }
 

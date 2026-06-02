@@ -1,5 +1,6 @@
 import re
 
+from forgebox_agent.templates.contracts import validate_template_parameters
 from forgebox_agent.templates.types import TemplateDefinition, TemplatePort, TemplateRequirements
 
 RUNTIME_NAME_DOCKER_COMPOSE = "docker_compose"
@@ -52,7 +53,11 @@ def validate_template_deployment_name(name: str) -> None:
 
 
 def get_template(template_id: str) -> TemplateDefinition | None:
-    return TEMPLATES.get(template_id)
+    template = TEMPLATES.get(template_id)
+    if template is None:
+        return None
+    validate_template_parameters(template.parameters)
+    return template
 
 
 def render_compose_for_template(template_id: str, deployment_name: str) -> str:

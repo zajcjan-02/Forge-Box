@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 
 type DeploymentOption = {
@@ -49,7 +54,7 @@ export function BackupPolicyCreateForm({ deployments }: BackupPolicyCreateFormPr
     ].filter((scope): scope is string => scope !== null);
 
     try {
-      const response = await fetch("/api/backup-policies", {
+      const response = await authenticatedFetch("/api/backup-policies", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -60,9 +65,11 @@ export function BackupPolicyCreateForm({ deployments }: BackupPolicyCreateFormPr
           scopes,
         }),
       });
-      const payload = (await response.json().catch(() => null)) as BackupPolicyCreateResponse | null;
+      const payload = await parseJsonResponse<BackupPolicyCreateResponse | null>(response);
       if (!response.ok) {
-        setErrorMessage(payload?.error ?? "Backup policy creation failed.");
+        setErrorMessage(
+          extractAuthErrorMessage(payload, "Backup policy creation failed.", response.status),
+        );
         return;
       }
 

@@ -165,11 +165,25 @@ def _restore_run_request(db_session: Session) -> tuple[str, dict[str, object] | 
     )
 
 
+def _secret_create_request(db_session: Session) -> tuple[str, dict[str, object] | None]:
+    del db_session
+    return (
+        "/api/v1/secrets",
+        {
+            "name": f"auth-secret-{uuid4().hex[:8]}",
+            "description": "Authorization contract secret",
+            "value": "authorization-secret-value",
+            "scope": "global",
+        },
+    )
+
+
 MANAGE_ROUTE_BUILDERS = (
     _job_create_request,
     _deployment_refresh_request,
     _backup_policy_request,
     _restore_run_request,
+    _secret_create_request,
 )
 
 
@@ -237,7 +251,7 @@ def test_authenticated_viewer_can_access_read_endpoint(
 @pytest.mark.parametrize(
     "build_request",
     MANAGE_ROUTE_BUILDERS,
-    ids=["jobs", "deployments", "backups", "restores"],
+    ids=["jobs", "deployments", "backups", "restores", "secrets"],
 )
 def test_viewer_cannot_manage_protected_endpoints(
     configured_database: str,
@@ -258,7 +272,7 @@ def test_viewer_cannot_manage_protected_endpoints(
 @pytest.mark.parametrize(
     "build_request",
     MANAGE_ROUTE_BUILDERS,
-    ids=["jobs", "deployments", "backups", "restores"],
+    ids=["jobs", "deployments", "backups", "restores", "secrets"],
 )
 def test_operator_can_manage_jobs_deployments_backups_and_restores(
     configured_database: str,
@@ -278,7 +292,7 @@ def test_operator_can_manage_jobs_deployments_backups_and_restores(
 @pytest.mark.parametrize(
     "build_request",
     MANAGE_ROUTE_BUILDERS,
-    ids=["jobs", "deployments", "backups", "restores"],
+    ids=["jobs", "deployments", "backups", "restores", "secrets"],
 )
 def test_admin_can_access_protected_manage_endpoints(
     configured_database: str,

@@ -1,3 +1,6 @@
+import { buildLoginPath } from "./auth-navigation";
+import { AUTH_TOKEN_COOKIE_NAME, getAccessToken, handleUnauthorizedSession } from "./auth-session";
+
 const DEFAULT_API_BASE_URL = "http://localhost:8000";
 const DEFAULT_INTERNAL_API_BASE_URL = "http://api:8000";
 
@@ -7,13 +10,17 @@ export type ApiRequestResult<T> = {
   status: number;
 };
 
+export type ApiRequestInit = RequestInit & {
+  authMode?: "auto" | "none";
+  redirectOnUnauthorized?: boolean;
+};
+
 function getApiBaseUrl(): string {
-  return (
-    process.env.API_INTERNAL_URL ??
-    process.env.NEXT_PUBLIC_API_BASE_URL ??
-    DEFAULT_INTERNAL_API_BASE_URL ??
-    DEFAULT_API_BASE_URL
-  );
+  if (typeof window === "undefined") {
+    return process.env.API_INTERNAL_URL ?? process.env.NEXT_PUBLIC_API_BASE_URL ?? DEFAULT_INTERNAL_API_BASE_URL;
+  }
+
+  return process.env.NEXT_PUBLIC_API_BASE_URL ?? DEFAULT_API_BASE_URL;
 }
 
 function extractErrorMessage(payload: unknown, fallback: string): string {
@@ -29,17 +36,73 @@ function extractErrorMessage(payload: unknown, fallback: string): string {
   return fallback;
 }
 
-export async function requestJson<T>(path: string, init?: RequestInit): Promise<ApiRequestResult<T>> {
+async function getServerAccessToken(): Promise<string | null> {
+  try {
+    const { cookies } = await import("next/headers");
+    const cookieStore = await cookies();
+    const token = cookieStore.get(AUTH_TOKEN_COOKIE_NAME)?.value?.trim();
+    return token ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getAuthorizationToken(authMode: "auto" | "none"): Promise<string | null> {
+  if (authMode === "none") {
+    return null;
+  }
+
+  if (typeof window !== "undefined") {
+    return getAccessToken();
+  }
+
+  return getServerAccessToken();
+}
+
+async function redirectToLoginFromServer() {
+  try {
+    const { redirect } = await import("next/navigation");
+    redirect(buildLoginPath("session-expired"));
+  } catch {
+    // Some server contexts (tests, proxy routes) do not support redirects.
+  }
+}
+
+export async function requestJson<T>(path: string, init?: ApiRequestInit): Promise<ApiRequestResult<T>> {
   const apiBaseUrl = getApiBaseUrl();
+  const authMode = init?.authMode ?? "auto";
+  const redirectOnUnauthorized = init?.redirectOnUnauthorized ?? true;
+  const token = await getAuthorizationToken(authMode);
+  const headers = new Headers(init?.headers);
+
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const requestInit: RequestInit = {
+    ...init,
+    headers,
+  };
 
   try {
     const response = await fetch(`${apiBaseUrl}${path}`, {
       cache: "no-store",
-      ...init,
+      ...requestInit,
     });
     const payload = (await response.json().catch(() => null)) as T | Record<string, unknown> | null;
 
     if (!response.ok) {
+      if (response.status === 401 && token && authMode !== "none") {
+        if (typeof window !== "undefined") {
+          handleUnauthorizedSession();
+        } else if (
+          redirectOnUnauthorized &&
+          (requestInit.method ?? "GET").toUpperCase() === "GET"
+        ) {
+          await redirectToLoginFromServer();
+        }
+      }
+
       return {
         data: null,
         error: extractErrorMessage(payload, `Request failed with status ${response.status}.`),

@@ -35,6 +35,7 @@ def _cleanup_database(session: Session) -> None:
         "nodes",
         "restore_events",
         "restore_runs",
+        "secrets",
         "users",
     }
     existing_tables = set(inspect(session.bind).get_table_names())
@@ -52,6 +53,7 @@ def _cleanup_database(session: Session) -> None:
 def configured_database(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", "test-auth-secret")
+    monkeypatch.setenv("FORGEBOX_SECRET_KEY", "hkonNxr8KU-IRdxQh1sU1HDGcFgH6EvS8zxd7HzUvIA=")
     monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
     monkeypatch.delenv("FORGEBOX_ENABLE_DEV_JOIN_TOKEN", raising=False)
     monkeypatch.delenv("FORGEBOX_DEV_JOIN_TOKEN", raising=False)

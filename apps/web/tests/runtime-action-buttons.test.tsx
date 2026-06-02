@@ -100,4 +100,32 @@ describe("RuntimeActionButtons", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Docker unavailable.");
   });
+
+  it("shows a permission denied message for 403 responses", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({}),
+    } as Response);
+    const user = userEvent.setup();
+
+    render(
+      <RuntimeActionButtons
+        actions={[
+          {
+            action: "inspect",
+            label: "Inspect runtime capabilities",
+            requestPath: "/api/runtime-actions/inspect",
+            requestBody: { agentId: "agent-1" },
+          },
+        ]}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Inspect runtime capabilities" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You do not have permission to perform this action.",
+    );
+  });
 });

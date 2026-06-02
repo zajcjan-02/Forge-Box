@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -34,3 +35,4 @@ class TemplateDefinition:
     default_ports: tuple[TemplatePort, ...]
     service_name: str
     image: str
+    parameters: tuple[dict[str, Any], ...] = ()

@@ -1,7 +1,15 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
+import { getCurrentUser, logout } from "../../lib/auth-client";
+import { getAccessToken, getStoredCurrentUser } from "../../lib/auth-session";
+import type { AuthUser } from "../../lib/auth-types";
 import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
@@ -20,6 +28,58 @@ type AppShellProps = {
 };
 
 export function AppShell({ children }: AppShellProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const isLoginPage = pathname === "/login";
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getStoredCurrentUser());
+  const [checkingSession, setCheckingSession] = useState(() => !isLoginPage && Boolean(getAccessToken()));
+  const [logoutPending, setLogoutPending] = useState(false);
+
+  useEffect(() => {
+    if (isLoginPage) {
+      setCheckingSession(false);
+      return;
+    }
+
+    const accessToken = getAccessToken();
+    if (!accessToken) {
+      setCurrentUser(null);
+      setCheckingSession(false);
+      return;
+    }
+
+    setCurrentUser(getStoredCurrentUser());
+    setCheckingSession(true);
+
+    let active = true;
+
+    void getCurrentUser().then((user) => {
+      if (!active) {
+        return;
+      }
+
+      setCurrentUser(user);
+      setCheckingSession(false);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isLoginPage, pathname]);
+
+  async function handleLogout() {
+    setLogoutPending(true);
+    await logout();
+    setCurrentUser(null);
+    router.replace("/login");
+    router.refresh();
+    setLogoutPending(false);
+  }
+
+  if (isLoginPage) {
+    return <>{children}</>;
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       <div className="mx-auto flex min-h-screen max-w-7xl flex-col lg:flex-row">
@@ -37,8 +97,8 @@ export function AppShell({ children }: AppShellProps) {
               </p>
             </div>
             <div className="flex gap-2 lg:flex-col lg:items-start">
-              <Badge variant="accent">Stage 11</Badge>
-              <Badge variant="neutral">Local Dev</Badge>
+              <Badge variant="accent">Stage 13</Badge>
+              <Badge variant="success">Auth Required</Badge>
             </div>
           </div>
           <nav aria-label="Primary" className="mt-6 flex flex-wrap gap-2 lg:mt-10 lg:flex-col">
@@ -64,9 +124,31 @@ export function AppShell({ children }: AppShellProps) {
                   Local control plane for templates, deployments, backups, gateway routes, nodes, agents, and jobs.
                 </p>
               </div>
-              <div className="flex gap-2">
-                <Badge variant="success">API-linked</Badge>
-                <Badge variant="neutral">Tailwind UI</Badge>
+              <div className="flex flex-col items-start gap-2 sm:items-end">
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="success">API-linked</Badge>
+                  <Badge variant="neutral">Tailwind UI</Badge>
+                  {currentUser ? <Badge variant="accent">{currentUser.role}</Badge> : null}
+                  {!currentUser && checkingSession ? <Badge variant="warning">Checking Session</Badge> : null}
+                </div>
+                <div className="flex flex-col items-start gap-2 text-sm text-slate-300 sm:items-end">
+                  {currentUser ? (
+                    <>
+                      <p className="font-medium text-white">{currentUser.name}</p>
+                      <p>{currentUser.email}</p>
+                    </>
+                  ) : (
+                    <p className="text-slate-400">Session required</p>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => void handleLogout()}
+                    disabled={logoutPending}
+                  >
+                    {logoutPending ? "Signing out..." : "Log out"}
+                  </Button>
+                </div>
               </div>
             </div>
           </header>

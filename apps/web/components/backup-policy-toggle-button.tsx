@@ -3,6 +3,11 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 
 type BackupPolicyToggleButtonProps = {
@@ -25,16 +30,18 @@ export function BackupPolicyToggleButton({ policyId, enabled }: BackupPolicyTogg
     setErrorMessage(null);
 
     try {
-      const response = await fetch(`/api/backup-policies/${policyId}`, {
+      const response = await authenticatedFetch(`/api/backup-policies/${policyId}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ enabled: !enabled }),
       });
-      const payload = (await response.json().catch(() => null)) as BackupPolicyToggleResponse | null;
+      const payload = await parseJsonResponse<BackupPolicyToggleResponse | null>(response);
       if (!response.ok) {
-        setErrorMessage(payload?.error ?? "Backup policy update failed.");
+        setErrorMessage(
+          extractAuthErrorMessage(payload, "Backup policy update failed.", response.status),
+        );
         return;
       }
 

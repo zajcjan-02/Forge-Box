@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 
 type BackupJobActionButtonProps = {
@@ -38,16 +43,16 @@ export function BackupJobActionButton({
     setSuccessState(null);
 
     try {
-      const response = await fetch(requestPath, {
+      const response = await authenticatedFetch(requestPath, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({}),
       });
-      const payload = (await response.json().catch(() => null)) as BackupActionResponse | null;
+      const payload = await parseJsonResponse<BackupActionResponse | null>(response);
       if (!response.ok) {
-        setErrorMessage(payload?.error ?? "Backup action failed.");
+        setErrorMessage(extractAuthErrorMessage(payload, "Backup action failed.", response.status));
         return;
       }
 

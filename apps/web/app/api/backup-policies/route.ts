@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { createBackupPolicy } from "../../../lib/api";
+import type { BackupScopeValue } from "../../../lib/api-types";
 
 type BackupPolicyCreateRequest = {
   deploymentId?: string;
@@ -12,14 +13,17 @@ const ALLOWED_SCOPES = new Set([
   "deployment_metadata",
   "deployment_compose_directory",
   "deployment_named_volumes",
-]);
+] as const satisfies BackupScopeValue[]);
 
 export async function POST(request: Request) {
   const payload = (await request.json().catch(() => null)) as BackupPolicyCreateRequest | null;
   const deploymentId = payload?.deploymentId?.trim();
   const name = payload?.name?.trim();
   const scopes = Array.isArray(payload?.scopes)
-    ? payload.scopes.filter((scope): scope is string => typeof scope === "string" && ALLOWED_SCOPES.has(scope))
+    ? payload.scopes.filter(
+        (scope): scope is BackupScopeValue =>
+          typeof scope === "string" && ALLOWED_SCOPES.has(scope as BackupScopeValue),
+      )
     : [];
 
   if (!deploymentId) {

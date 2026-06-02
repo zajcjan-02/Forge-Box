@@ -5,6 +5,11 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 
 import type { AgentRecord, AppTemplateDeployResponse } from "../lib/api";
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { Button } from "./ui/Button";
 import { EmptyState } from "./ui/EmptyState";
 
@@ -51,7 +56,7 @@ export function DeployTemplateForm({ templateId, agents }: DeployTemplateFormPro
     setResult(null);
 
     try {
-      const response = await fetch(`/api/app-templates/${templateId}/deploy`, {
+      const response = await authenticatedFetch(`/api/app-templates/${templateId}/deploy`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -61,12 +66,15 @@ export function DeployTemplateForm({ templateId, agents }: DeployTemplateFormPro
           deploymentName: trimmedDeploymentName,
         }),
       });
-      const payload = (await response.json().catch(() => null)) as
+      const payload = await parseJsonResponse<
         | (AppTemplateDeployResponse & { error?: string })
-        | null;
+        | null
+      >(response);
 
       if (!response.ok || !payload) {
-        setErrorMessage(payload?.error ?? "Template deployment request failed.");
+        setErrorMessage(
+          extractAuthErrorMessage(payload, "Template deployment request failed.", response.status),
+        );
         return;
       }
 

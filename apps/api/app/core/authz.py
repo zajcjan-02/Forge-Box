@@ -35,6 +35,7 @@ PERMISSION_BACKUPS_READ = "backups.read"
 PERMISSION_BACKUPS_MANAGE = "backups.manage"
 PERMISSION_RESTORES_READ = "restores.read"
 PERMISSION_RESTORES_MANAGE = "restores.manage"
+PERMISSION_SECRETS_MANAGE = "secrets.manage"
 PERMISSION_USERS_READ = "users.read"
 PERMISSION_USERS_MANAGE = "users.manage"
 PERMISSION_AUDIT_READ = "audit.read"
@@ -59,6 +60,7 @@ PERMISSIONS = frozenset(
         PERMISSION_BACKUPS_MANAGE,
         PERMISSION_RESTORES_READ,
         PERMISSION_RESTORES_MANAGE,
+        PERMISSION_SECRETS_MANAGE,
         PERMISSION_USERS_READ,
         PERMISSION_USERS_MANAGE,
         PERMISSION_AUDIT_READ,
@@ -87,6 +89,7 @@ ROLE_PERMISSIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 PERMISSION_BACKUPS_MANAGE,
                 PERMISSION_RESTORES_READ,
                 PERMISSION_RESTORES_MANAGE,
+                PERMISSION_SECRETS_MANAGE,
                 PERMISSION_AUDIT_READ,
             }
         ),

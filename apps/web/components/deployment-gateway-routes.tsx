@@ -4,6 +4,11 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 
 import type { GatewayRouteRecord } from "../lib/api";
+import {
+  authenticatedFetch,
+  extractAuthErrorMessage,
+  parseJsonResponse,
+} from "../lib/auth-client";
 import { DataTable } from "./ui/DataTable";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusBadge } from "./status/StatusBadge";
@@ -49,16 +54,6 @@ function sortRoutes(routes: GatewayRouteRecord[]): GatewayRouteRecord[] {
   });
 }
 
-function getErrorMessage(payload: unknown, fallback: string): string {
-  if (payload && typeof payload === "object") {
-    const candidate = payload as { error?: unknown };
-    if (typeof candidate.error === "string") {
-      return candidate.error;
-    }
-  }
-  return fallback;
-}
-
 export function DeploymentGatewayRoutes({
   deploymentId,
   deploymentName,
@@ -87,16 +82,18 @@ export function DeploymentGatewayRoutes({
     action: GatewayAction | "apply-config",
     payload: Record<string, string> = {},
   ) {
-    const response = await fetch(`/api/gateway-actions/${action}`, {
+    const response = await authenticatedFetch(`/api/gateway-actions/${action}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
     });
-    const responsePayload = (await response.json().catch(() => null)) as GatewayActionResponse | null;
+    const responsePayload = await parseJsonResponse<GatewayActionResponse | null>(response);
     if (!response.ok || !responsePayload) {
-      throw new Error(getErrorMessage(responsePayload, "Gateway action request failed."));
+      throw new Error(
+        extractAuthErrorMessage(responsePayload, "Gateway action request failed.", response.status),
+      );
     }
     return responsePayload;
   }

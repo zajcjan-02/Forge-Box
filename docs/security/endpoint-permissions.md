@@ -137,6 +137,15 @@ Error model:
 | GET | `/api/v1/app-templates/{template_id}` | `templates.read` | Read a single app template |
 | POST | `/api/v1/app-templates/{template_id}/deploy` | `templates.deploy` | Separate action permission from generic deployment management |
 
+### Secrets
+
+| Method | Path | Permission | Notes |
+| --- | --- | --- | --- |
+| POST | `/api/v1/secrets` | `secrets.manage` | Accepts plaintext only on create and stores it encrypted at rest |
+| GET | `/api/v1/secrets` | `secrets.manage` | Kept at manage scope because secret inventory is security sensitive |
+| GET | `/api/v1/secrets/{secret_id}` | `secrets.manage` | Returns metadata only; never returns plaintext or ciphertext |
+| DELETE | `/api/v1/secrets/{secret_id}` | `secrets.manage` | Soft deletes a stored secret record |
+
 ### Backups
 
 | Method | Path | Permission | Notes |
@@ -224,7 +233,7 @@ Error model:
 ## Role Behavior
 
 - `viewer` can call read-only human endpoints
-- `operator` can read and operate infrastructure, including jobs, deployments, backups, restores, gateway actions, agent join tokens, and agent runtime actions
+- `operator` can read and operate infrastructure, including jobs, deployments, backups, restores, gateway actions, agent join tokens, secret inventory, and agent runtime actions
 - `operator` cannot manage users/auth administration permissions such as `users.manage`
 - `admin` has the wildcard role grant and can access every protected human endpoint in this stage
 

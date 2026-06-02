@@ -21,6 +21,7 @@ TEST_DATABASE_URL = os.getenv(
 def configured_database(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", "test-auth-secret")
+    monkeypatch.setenv("FORGEBOX_SECRET_KEY", "hkonNxr8KU-IRdxQh1sU1HDGcFgH6EvS8zxd7HzUvIA=")
     monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
     monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", raising=False)
     monkeypatch.delenv("FORGEBOX_BOOTSTRAP_ADMIN_PASSWORD", raising=False)
@@ -160,3 +161,23 @@ def test_stage13b_user_table_exists_after_migration(configured_database: str) ->
         "is_active",
         "last_login_at",
     } <= user_columns
+
+
+def test_stage14b_secret_table_exists_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    secret_columns = {column["name"] for column in inspector.get_columns("secrets")}
+
+    assert inspector.has_table("secrets") is True
+    assert {
+        "name",
+        "description",
+        "scope",
+        "encrypted_value",
+        "encryption_version",
+        "created_by_user_id",
+        "created_at",
+        "updated_at",
+        "last_used_at",
+        "deleted_at",
+        "metadata_json",
+    } <= secret_columns

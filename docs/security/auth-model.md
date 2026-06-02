@@ -2,13 +2,15 @@
 
 ## Status
 
-Stage 13D documents the backend auth model after Stage 13C enforcement and the Stage 13D audit/refactor pass.
+Stage 13E documents the backend and frontend auth model after Stage 13C enforcement, the Stage 13D audit/refactor pass, and the Stage 13E frontend login flow.
 
 ForgeBox can now:
 
 - create a bootstrap admin on startup when configured
 - log in a human user
 - issue a Bearer JWT
+- protect frontend app routes behind login UX
+- show current authenticated user identity in the frontend shell
 - return the current authenticated user
 - report safe auth setup state
 - enforce authorization on human-facing API routes
@@ -20,6 +22,9 @@ The current source of truth is:
 - `apps/api/app/core/endpoint_permissions.py`
 - `apps/api/app/api/authorization.py`
 - `apps/api/app/services/auth.py`
+- `apps/web/lib/auth-client.ts`
+- `apps/web/lib/auth-session.ts`
+- `apps/web/middleware.ts`
 
 ## Auth Domains
 
@@ -58,7 +63,7 @@ Human auth must not:
 | Role | Purpose | Access summary |
 | --- | --- | --- |
 | `admin` | Full platform administrator | All known permissions through `*` |
-| `operator` | Infrastructure operator | Read and manage infrastructure, deployments, gateway, backups, restores, jobs, agents, join tokens, and template deploys |
+| `operator` | Infrastructure operator | Read and manage infrastructure, deployments, gateway, backups, restores, jobs, agents, join tokens, secrets, and template deploys |
 | `viewer` | Read-only observer | Read-only access to system, nodes, agents, jobs, deployments, templates, gateway, backups, restores, and audit |
 
 Operator intentionally cannot:
@@ -70,6 +75,7 @@ Viewer intentionally cannot:
 
 - create jobs
 - deploy templates
+- create, list, read, or delete stored secrets
 - start, stop, restart, or remove deployments
 - create join tokens
 - trigger backup or restore actions
@@ -97,6 +103,7 @@ The central permission catalog is:
 - `backups.manage`
 - `restores.read`
 - `restores.manage`
+- `secrets.manage`
 - `users.read`
 - `users.manage`
 - `audit.read`
@@ -169,8 +176,12 @@ Current behavior:
 Current session behavior:
 
 - primary API auth: `Authorization: Bearer <jwt>`
+- frontend browser login route: `/login`
+- frontend browser auth proxy routes: `/api/auth/login`, `/api/auth/me`, `/api/auth/logout`, `/api/auth/status`
+- frontend stores the access token in memory plus `localStorage`
+- frontend mirrors the token into a non-httpOnly cookie so Next middleware and server-side web routes can read it
 - logout is stateless and does not blacklist tokens
-- optional later browser convenience: http-only cookie
+- preferred future browser improvement: httpOnly cookie-backed session
 - refresh tokens are out of scope for Stage 13B
 
 Relevant env vars:
@@ -186,6 +197,7 @@ Token policy notes:
 - authorization decisions use the current database role, not the role claim embedded in the JWT
 - if a user role changes, the next request with the same token sees the new role
 - access tokens are not issued for inactive users
+- Stage 13E frontend token storage is intentionally local-dev oriented and not the final browser security posture
 
 ## Password Policy
 
@@ -244,11 +256,12 @@ Persistence and UI for those events are out of scope in Stage 13A.
 
 ## Not Yet Implemented
 
-Current limitations after Stage 13D:
+Current limitations after Stage 13E:
 
-- frontend login flows
 - refresh tokens
 - OAuth or OIDC
 - email invites
 - password reset
 - two-factor auth
+- httpOnly cookie session migration
+- user-management UI

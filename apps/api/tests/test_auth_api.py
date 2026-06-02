@@ -25,6 +25,7 @@ def _create_test_client(
     bootstrap_name: str | None = None,
 ) -> TestClient:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_SECRET_KEY", "hkonNxr8KU-IRdxQh1sU1HDGcFgH6EvS8zxd7HzUvIA=")
     if auth_secret is None:
         monkeypatch.delenv("FORGEBOX_AUTH_SECRET_KEY", raising=False)
     else:
@@ -120,6 +121,7 @@ def test_bootstrap_admin_rejects_weak_password_without_creating_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("FORGEBOX_SECRET_KEY", "hkonNxr8KU-IRdxQh1sU1HDGcFgH6EvS8zxd7HzUvIA=")
     monkeypatch.setenv("FORGEBOX_AUTH_SECRET_KEY", AUTH_SECRET)
     monkeypatch.setenv("FORGEBOX_AUTH_TOKEN_EXPIRE_MINUTES", "720")
     monkeypatch.setenv("FORGEBOX_BOOTSTRAP_ADMIN_EMAIL", "admin@example.com")

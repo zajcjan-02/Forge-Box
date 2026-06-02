@@ -15,6 +15,12 @@ from app.services.gateway_exceptions import (
     GatewayUnavailableError,
 )
 from app.services.restore_exceptions import RestoreConflictError, RestoreNotFoundError, RestoreValidationError
+from app.services.secret_exceptions import (
+    SecretConfigurationError,
+    SecretConflictError,
+    SecretNotFoundError,
+    SecretValidationError,
+)
 from app.services.job_exceptions import (
     JobAccessError,
     JobConflictError,
@@ -34,6 +40,7 @@ def raise_job_api_error(exc: Exception) -> None:
             GatewayRouteNotFoundError,
             BackupNotFoundError,
             RestoreNotFoundError,
+            SecretNotFoundError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -43,6 +50,8 @@ def raise_job_api_error(exc: Exception) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     if isinstance(exc, GatewayUnavailableError):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if isinstance(exc, SecretConfigurationError):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if isinstance(
         exc,
         (
@@ -51,6 +60,7 @@ def raise_job_api_error(exc: Exception) -> None:
             GatewayRouteConflictError,
             BackupConflictError,
             RestoreConflictError,
+            SecretConflictError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -63,6 +73,7 @@ def raise_job_api_error(exc: Exception) -> None:
             GatewayRouteValidationError,
             BackupValidationError,
             RestoreValidationError,
+            SecretValidationError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
