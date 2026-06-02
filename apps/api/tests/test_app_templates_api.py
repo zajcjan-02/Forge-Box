@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.models.agent import Agent
 from app.models.node import Node
+from app.services.secret_constants import SECRET_SCOPE_GLOBAL
+from app.services.secrets import create_secret
 from app.services.token_utils import hash_token
 
 
@@ -62,7 +64,17 @@ def test_list_app_templates_returns_builtin_templates_without_compose_yaml(clien
             "category": "testing",
             "is_builtin": True,
             "is_deployable": True,
-        }
+        },
+        {
+            "id": "whoami-parameterized",
+            "name": "Whoami Parameterized",
+            "version": "1.0.0",
+            "description": "Whoami with validated parameters and injected secret-backed environment values.",
+            "runtime": "docker_compose",
+            "category": "testing",
+            "is_builtin": True,
+            "is_deployable": True,
+        },
     ]
     assert "compose" in response.json()[0]["runtime"]
     assert "compose_yaml" not in response.text
@@ -87,6 +99,7 @@ def test_get_known_and_unknown_app_template_detail(client: TestClient) -> None:
             "protocol": "tcp",
         }
     ]
+    assert detail_response.json()["secrets"] == []
     assert "compose_yaml" not in detail_response.text
     assert missing_response.status_code == 404
 
@@ -131,6 +144,97 @@ def test_app_template_deploy_endpoint_creates_deployment_and_job(
     }
     assert "compose_yaml" not in response.text
     assert "image" not in response.text
+
+
+def test_parameterized_template_deploy_endpoint_creates_safe_job_and_redacts_internal_bindings(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+    secret = create_secret(
+        db_session,
+        name="whoami-admin-password",
+        description="Whoami admin password",
+        value="stored-secret-value",
+        scope=SECRET_SCOPE_GLOBAL,
+        created_by_user_id=None,
+    )
+
+    response = client.post(
+        "/api/v1/app-templates/whoami-parameterized/deploy",
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-parameterized-demo",
+            "parameters": {"site_name": "ForgeBox Demo"},
+            "secrets": {
+                "admin_password": {"secret_id": str(secret.id)},
+            },
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["deployment"]["metadata"] == {
+        "template_id": "whoami-parameterized",
+        "template_name": "Whoami Parameterized",
+        "template_version": "1.0.0",
+        "default_ports": [
+            {
+                "name": "http",
+                "container_port": 80,
+                "host_port": 18091,
+                "protocol": "tcp",
+            }
+        ],
+    }
+    assert response.json()["job"]["payload"] == {
+        "template_id": "whoami-parameterized",
+        "deployment_name": "whoami-parameterized-demo",
+        "deployment_id": response.json()["deployment"]["id"],
+    }
+    assert str(secret.id) not in response.text
+    assert "stored-secret-value" not in response.text
+
+
+def test_parameterized_template_deploy_endpoint_rejects_unknown_parameters_and_missing_required_secrets(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, _ = _create_agent(db_session)
+
+    unknown_parameter_response = client.post(
+        "/api/v1/app-templates/whoami-parameterized/deploy",
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-demo",
+            "parameters": {"unknown_parameter": "bad"},
+            "secrets": {},
+        },
+    )
+    invalid_type_response = client.post(
+        "/api/v1/app-templates/whoami-parameterized/deploy",
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-demo-2",
+            "parameters": {"site_name": 42},
+            "secrets": {},
+        },
+    )
+    missing_secret_response = client.post(
+        "/api/v1/app-templates/whoami-parameterized/deploy",
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-demo-3",
+            "parameters": {"site_name": "ForgeBox Demo"},
+            "secrets": {},
+        },
+    )
+
+    assert unknown_parameter_response.status_code == 400
+    assert "unknown_parameter" in unknown_parameter_response.text
+    assert invalid_type_response.status_code == 400
+    assert "site_name" in invalid_type_response.text
+    assert missing_secret_response.status_code == 400
+    assert "admin_password" in missing_secret_response.text
 
 
 @pytest.mark.parametrize("deployment_name", ["Whoami", "../bad", "bad_name", "bad name", "bad;rm-rf"])

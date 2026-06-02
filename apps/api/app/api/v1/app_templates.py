@@ -49,6 +49,11 @@ def deploy_app_template_endpoint(
             template_id=template_id,
             agent_id=payload.agent_id,
             deployment_name=payload.deployment_name,
+            parameters=payload.parameters,
+            secrets={
+                name: reference.model_dump(mode="json")
+                for name, reference in payload.secrets.items()
+            },
         )
         return AppTemplateDeployResponse(deployment=deployment, job=job)
     except Exception as exc:

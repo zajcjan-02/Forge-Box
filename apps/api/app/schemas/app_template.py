@@ -5,7 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.deployment import DeploymentRead
 from app.schemas.job import JobRead
-from app.templates.contracts import validate_template_parameters
+from app.templates.contracts import (
+    validate_template_parameters,
+    validate_template_secret_definitions,
+)
 
 
 class AppTemplateRequirementsRead(BaseModel):
@@ -44,11 +47,23 @@ class AppTemplateRead(AppTemplateListItemRead):
     requires: AppTemplateRequirementsRead
     default_ports: list[AppTemplatePortRead]
     parameters: list[dict[str, Any]] = Field(default_factory=list)
+    secrets: list[dict[str, Any]] = Field(default_factory=list)
 
     @field_validator("parameters", mode="before")
     @classmethod
     def _validate_parameters(cls, value: Any) -> Any:
         return validate_template_parameters(value)
+
+    @field_validator("secrets", mode="before")
+    @classmethod
+    def _validate_secrets(cls, value: Any) -> Any:
+        return validate_template_secret_definitions(value)
+
+
+class AppTemplateSecretReferenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    secret_id: UUID
 
 
 class AppTemplateDeployRequest(BaseModel):
@@ -56,8 +71,30 @@ class AppTemplateDeployRequest(BaseModel):
 
     agent_id: UUID
     deployment_name: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    secrets: dict[str, AppTemplateSecretReferenceRequest] = Field(default_factory=dict)
 
 
 class AppTemplateDeployResponse(BaseModel):
     deployment: DeploymentRead
     job: JobRead
+
+
+class AgentTemplateDeploymentExecutionContextRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: UUID
+    agent_token: str
+    job_id: UUID
+
+
+class AgentTemplateDeploymentExecutionContextRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID
+    deployment_id: UUID
+    template_id: str
+    deployment_name: str
+    runtime_deployment_id: str
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    secrets: dict[str, str] = Field(default_factory=dict)

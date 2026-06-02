@@ -99,6 +99,12 @@ Error model:
 | POST | `/api/v1/agents/restore-runs/{restore_run_id}/complete` | agent token | Complete an agent-managed restore run |
 | POST | `/api/v1/agents/restore-runs/{restore_run_id}/fail` | agent token | Fail an agent-managed restore run |
 
+### Agent Deployment Context
+
+| Method | Path | Planned auth | Notes |
+| --- | --- | --- | --- |
+| POST | `/api/v1/agents/deployments/{deployment_id}/execution-context` | agent token | Returns validated template parameters plus plaintext secrets only to the assigned agent job |
+
 ## Human Endpoints
 
 ### Auth

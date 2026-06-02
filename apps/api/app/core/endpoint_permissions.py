@@ -349,6 +349,15 @@ ENDPOINT_PERMISSIONS: tuple[EndpointPermission, ...] = (
         notes="Requires agent token validation.",
     ),
     _endpoint(
+        "POST",
+        "/api/v1/agents/deployments/{deployment_id}/execution-context",
+        AUTH_CLASSIFICATION_AGENT,
+        ACCESS_TIER_NONE,
+        None,
+        "Fetch template deployment execution context for an assigned agent.",
+        notes="Requires agent token validation and returns plaintext secrets only to the assigned agent for the linked job.",
+    ),
+    _endpoint(
         "GET",
         "/api/v1/app-templates",
         AUTH_CLASSIFICATION_HUMAN,

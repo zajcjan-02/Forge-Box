@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 REDACTED_KEY_TEMPLATE = "[redacted-key-{index}]"
@@ -29,6 +29,13 @@ _SENSITIVE_MULTI_PART_KEYS = {
 
 def sanitize_text(value: str) -> str:
     return TOKEN_PATTERN.sub(REDACTED_TOKEN, value.strip())
+
+
+def redact_known_secret_values(value: str, secret_values: Sequence[str] | None) -> str:
+    redacted = value
+    for secret_value in _normalize_secret_values(secret_values):
+        redacted = redacted.replace(secret_value, REDACTED_SECRET_VALUE)
+    return redacted
 
 
 def contains_sensitive_key(key: object) -> bool:
@@ -87,9 +94,29 @@ def sanitize_json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
     return sanitized
 
 
+def redact_known_secret_values_in_value(value: Any, secret_values: Sequence[str] | None) -> Any:
+    if isinstance(value, str):
+        return redact_known_secret_values(value, secret_values)
+    if isinstance(value, Mapping):
+        return {
+            str(raw_key): redact_known_secret_values_in_value(item, secret_values)
+            for raw_key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_known_secret_values_in_value(item, secret_values) for item in value]
+    return value
+
+
 def _key_parts(key: object) -> list[str]:
     candidate = str(key).strip()
     if not candidate:
         return []
     normalized = _CAMEL_CASE_BOUNDARY_PATTERN.sub(r"\1_\2", candidate)
     return [part for part in _KEY_SPLIT_PATTERN.split(normalized.lower()) if part]
+
+
+def _normalize_secret_values(secret_values: Sequence[str] | None) -> list[str]:
+    if not secret_values:
+        return []
+    unique_values = {value for value in secret_values if isinstance(value, str) and value}
+    return sorted(unique_values, key=len, reverse=True)

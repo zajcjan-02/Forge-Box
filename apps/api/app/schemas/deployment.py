@@ -27,6 +27,7 @@ DeploymentStatusValue = Literal[
     "unknown",
 ]
 DeploymentRuntimeValue = Literal["docker_compose", "unknown"]
+INTERNAL_DEPLOYMENT_METADATA_KEYS = frozenset({"template_bindings"})
 
 
 class RuntimeCapabilitiesRead(BaseModel):
@@ -96,7 +97,10 @@ class DeploymentRead(BaseModel):
     @classmethod
     def _sanitize_metadata(cls, value: Any) -> Any:
         if isinstance(value, dict):
-            return sanitize_json_mapping(value)
+            public_value = {
+                key: item for key, item in value.items() if str(key) not in INTERNAL_DEPLOYMENT_METADATA_KEYS
+            }
+            return sanitize_json_mapping(public_value)
         return value
 
 

@@ -36,3 +36,4 @@ class TemplateDefinition:
     service_name: str
     image: str
     parameters: tuple[dict[str, Any], ...] = ()
+    secrets: tuple[dict[str, Any], ...] = ()

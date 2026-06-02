@@ -384,6 +384,7 @@ def test_create_job_rejects_unknown_template_and_invalid_template_deployment_ref
             payload={
                 "template_id": "missing-template",
                 "deployment_name": "whoami-demo",
+                "deployment_id": str(uuid4()),
             },
         )
 

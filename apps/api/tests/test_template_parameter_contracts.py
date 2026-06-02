@@ -9,8 +9,12 @@ from app.schemas.app_template import AppTemplateRead
 from app.templates.contracts import (
     ALLOWED_SECRET_SOURCE_TYPES,
     SECRET_SOURCE_GENERATED,
+    SECRET_SOURCE_EXISTING_SECRET_REF,
     validate_secret_source_type,
     validate_template_parameters,
+    validate_template_runtime_parameter_values,
+    validate_template_runtime_secret_references,
+    validate_template_secret_definitions,
 )
 
 
@@ -169,6 +173,107 @@ def test_template_parameter_contract_rejects_secret_defaults_and_unknown_secret_
         )
 
 
+def test_template_secret_definitions_accept_existing_secret_refs_only() -> None:
+    validated = validate_template_secret_definitions(
+        [
+            {
+                "name": "admin_password",
+                "required": True,
+                "source": SECRET_SOURCE_EXISTING_SECRET_REF,
+                "description": "Admin password reference.",
+            }
+        ]
+    )
+
+    assert validated == [
+        {
+            "name": "admin_password",
+            "required": True,
+            "source": SECRET_SOURCE_EXISTING_SECRET_REF,
+            "description": "Admin password reference.",
+        }
+    ]
+
+    with pytest.raises(ValueError, match="existing_secret_ref"):
+        validate_template_secret_definitions(
+            [
+                {
+                    "name": "generated_password",
+                    "required": True,
+                    "source": "generated",
+                }
+            ]
+        )
+
+
+def test_runtime_parameter_values_apply_defaults_and_reject_missing_or_invalid_values() -> None:
+    parameters = [
+        {
+            "name": "site_name",
+            "type": "string",
+            "required": True,
+            "max_length": 80,
+        },
+        {
+            "name": "http_port",
+            "type": "port_from_safe_range",
+            "required": False,
+            "default": 18091,
+        },
+    ]
+
+    validated = validate_template_runtime_parameter_values(
+        parameters,
+        {"site_name": "ForgeBox Demo"},
+    )
+    assert validated == {
+        "site_name": "ForgeBox Demo",
+        "http_port": 18091,
+    }
+
+    with pytest.raises(ValueError, match="site_name"):
+        validate_template_runtime_parameter_values(parameters, {})
+
+    with pytest.raises(ValueError, match="number"):
+        validate_template_runtime_parameter_values(
+            [{"name": "replicas", "type": "number", "required": True}],
+            {"replicas": "two"},
+        )
+
+
+def test_runtime_secret_references_reject_unknown_missing_and_invalid_shapes() -> None:
+    secret_definitions = [
+        {
+            "name": "admin_password",
+            "required": True,
+            "source": SECRET_SOURCE_EXISTING_SECRET_REF,
+        }
+    ]
+
+    validated = validate_template_runtime_secret_references(
+        secret_definitions,
+        {"admin_password": {"secret_id": "123e4567-e89b-12d3-a456-426614174000"}},
+    )
+    assert validated == {
+        "admin_password": {"secret_id": "123e4567-e89b-12d3-a456-426614174000"}
+    }
+
+    with pytest.raises(ValueError, match="not defined by the template"):
+        validate_template_runtime_secret_references(
+            secret_definitions,
+            {"database_password": {"secret_id": "123e4567-e89b-12d3-a456-426614174000"}},
+        )
+
+    with pytest.raises(ValueError, match="required by the template"):
+        validate_template_runtime_secret_references(secret_definitions, {})
+
+    with pytest.raises(ValueError, match="must include secret_id"):
+        validate_template_runtime_secret_references(
+            secret_definitions,
+            {"admin_password": {}},
+        )
+
+
 def test_redact_sensitive_mapping_redacts_nested_secret_values() -> None:
     redacted = redact_sensitive_mapping(
         {
@@ -244,6 +349,13 @@ def test_template_metadata_response_does_not_include_secret_values() -> None:
                 "secret_source": SECRET_SOURCE_GENERATED,
             },
         ],
+        secrets=[
+            {
+                "name": "admin_password",
+                "required": True,
+                "source": SECRET_SOURCE_EXISTING_SECRET_REF,
+            }
+        ],
     )
     response = template.model_dump(mode="json")
 
@@ -262,6 +374,13 @@ def test_template_metadata_response_does_not_include_secret_values() -> None:
             "generated": True,
             "secret_source": SECRET_SOURCE_GENERATED,
         },
+    ]
+    assert response["secrets"] == [
+        {
+            "name": "admin_password",
+            "required": True,
+            "source": SECRET_SOURCE_EXISTING_SECRET_REF,
+        }
     ]
     assert "value" not in response["parameters"][1]
     assert "default" not in response["parameters"][1]

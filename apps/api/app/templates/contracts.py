@@ -62,6 +62,10 @@ ALLOWED_SECRET_SOURCE_TYPES = {
 
 REDACTED_SECRET_VALUE = "[REDACTED]"
 TEMPLATE_PARAMETER_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+TEMPLATE_HOSTNAME_LABEL_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+TEMPLATE_SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+TEMPLATE_SAFE_PORT_MIN = 1024
+TEMPLATE_SAFE_PORT_MAX = 49151
 _CAMEL_CASE_BOUNDARY_PATTERN = re.compile(r"([a-z0-9])([A-Z])")
 _KEY_SPLIT_PATTERN = re.compile(r"[^a-z0-9]+")
 
@@ -89,6 +93,12 @@ _KNOWN_TEMPLATE_PARAMETER_FIELDS = {
     "generated",
     "secret_source",
     "value",
+}
+_KNOWN_TEMPLATE_SECRET_FIELDS = {
+    "name",
+    "required",
+    "description",
+    "source",
 }
 
 
@@ -224,28 +234,174 @@ def validate_template_parameters(
     return validated
 
 
+def validate_template_secret_definitions(
+    secrets: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    if secrets is None:
+        return []
+    if not isinstance(secrets, Sequence) or isinstance(secrets, (str, bytes)):
+        raise ValueError("secrets must be a JSON array of secret definition objects.")
+
+    validated: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for raw_secret in secrets:
+        if not isinstance(raw_secret, Mapping):
+            raise ValueError("Each template secret definition must be a JSON object.")
+
+        unknown_fields = sorted(set(raw_secret) - _KNOWN_TEMPLATE_SECRET_FIELDS)
+        if unknown_fields:
+            raise ValueError(
+                f"Template secret definition field '{unknown_fields[0]}' is not allowed."
+            )
+
+        name = validate_template_parameter_name(raw_secret.get("name"))
+        if name in seen_names:
+            raise ValueError(f"Duplicate template secret name '{name}' is not allowed.")
+        seen_names.add(name)
+
+        source = validate_secret_source_type(raw_secret.get("source"))
+        if source != SECRET_SOURCE_EXISTING_SECRET_REF:
+            raise ValueError("Only existing_secret_ref secret sources are supported in Stage 14C.")
+
+        validated_secret: dict[str, Any] = {
+            "name": name,
+            "required": _validate_required_field(raw_secret.get("required", False)),
+            "source": source,
+        }
+        description = _validate_optional_description(raw_secret.get("description"))
+        if description is not None:
+            validated_secret["description"] = description
+        validated.append(validated_secret)
+
+    return validated
+
+
 def validate_template_runtime_parameter_values(
     parameters: Sequence[Mapping[str, Any]] | None,
     values: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     validated_parameters = validate_template_parameters(parameters)
     if values is None:
-        return {}
-    if not isinstance(values, Mapping):
-        raise ValueError("Template parameter values must be a JSON object.")
+        raw_values: Mapping[str, Any] = {}
+    else:
+        if not isinstance(values, Mapping):
+            raise ValueError("Template parameter values must be a JSON object.")
+        raw_values = values
 
     allowed_names = {parameter["name"] for parameter in validated_parameters}
-    normalized: dict[str, Any] = {}
-    for raw_name, raw_value in values.items():
+    unexpected_names = set()
+    for raw_name in raw_values:
         name = str(raw_name).strip()
         if name not in allowed_names:
-            if contains_sensitive_key(name):
-                raise ValueError(
-                    f"Runtime parameter '{name}' is not allowed unless defined by the template."
-                )
-            raise ValueError(f"Runtime parameter '{name}' is not defined by the template.")
-        normalized[name] = raw_value
-    return normalized
+            unexpected_names.add(name)
+    if unexpected_names:
+        unexpected_name = sorted(unexpected_names)[0]
+        if contains_sensitive_key(unexpected_name):
+            raise ValueError(
+                f"Runtime parameter '{unexpected_name}' is not allowed unless defined by the template."
+            )
+        raise ValueError(f"Runtime parameter '{unexpected_name}' is not defined by the template.")
+
+    resolved: dict[str, Any] = {}
+    for parameter in validated_parameters:
+        name = parameter["name"]
+        if name in raw_values:
+            resolved[name] = _validate_runtime_parameter_value(parameter, raw_values[name])
+            continue
+        if "default" in parameter:
+            resolved[name] = parameter["default"]
+            continue
+        if parameter["required"]:
+            raise ValueError(f"Runtime parameter '{name}' is required by the template.")
+    return resolved
+
+
+def validate_template_runtime_secret_references(
+    secrets: Sequence[Mapping[str, Any]] | None,
+    values: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    validated_secrets = validate_template_secret_definitions(secrets)
+    if values is None:
+        raw_values: Mapping[str, Any] = {}
+    else:
+        if not isinstance(values, Mapping):
+            raise ValueError("Template secret references must be a JSON object.")
+        raw_values = values
+
+    allowed_names = {secret["name"] for secret in validated_secrets}
+    unexpected_names = set()
+    for raw_name in raw_values:
+        name = str(raw_name).strip()
+        if name not in allowed_names:
+            unexpected_names.add(name)
+    if unexpected_names:
+        unexpected_name = sorted(unexpected_names)[0]
+        raise ValueError(f"Runtime secret reference '{unexpected_name}' is not defined by the template.")
+
+    resolved: dict[str, dict[str, Any]] = {}
+    for secret_definition in validated_secrets:
+        name = secret_definition["name"]
+        if name not in raw_values:
+            if secret_definition["required"]:
+                raise ValueError(f"Runtime secret reference '{name}' is required by the template.")
+            continue
+
+        raw_reference = raw_values[name]
+        if not isinstance(raw_reference, Mapping):
+            raise ValueError(f"Runtime secret reference '{name}' must be a JSON object.")
+
+        unknown_fields = sorted(set(raw_reference) - {"secret_id"})
+        if unknown_fields:
+            raise ValueError(
+                f"Runtime secret reference '{name}' field '{unknown_fields[0]}' is not allowed."
+            )
+
+        secret_id = raw_reference.get("secret_id")
+        if secret_id is None:
+            raise ValueError(f"Runtime secret reference '{name}' must include secret_id.")
+        if isinstance(secret_id, str) and not secret_id.strip():
+            raise ValueError(f"Runtime secret reference '{name}' must include secret_id.")
+
+        resolved[name] = {"secret_id": secret_id}
+
+    return resolved
+
+
+def validate_template_runtime_secret_values(
+    secrets: Sequence[Mapping[str, Any]] | None,
+    values: Mapping[str, Any] | None,
+) -> dict[str, str]:
+    validated_secrets = validate_template_secret_definitions(secrets)
+    if values is None:
+        raw_values: Mapping[str, Any] = {}
+    else:
+        if not isinstance(values, Mapping):
+            raise ValueError("Template secret values must be a JSON object.")
+        raw_values = values
+
+    allowed_names = {secret["name"] for secret in validated_secrets}
+    unexpected_names = set()
+    for raw_name in raw_values:
+        name = str(raw_name).strip()
+        if name not in allowed_names:
+            unexpected_names.add(name)
+    if unexpected_names:
+        unexpected_name = sorted(unexpected_names)[0]
+        raise ValueError(f"Runtime secret value '{unexpected_name}' is not defined by the template.")
+
+    resolved: dict[str, str] = {}
+    for secret_definition in validated_secrets:
+        name = secret_definition["name"]
+        if name not in raw_values:
+            if secret_definition["required"]:
+                raise ValueError(f"Runtime secret value '{name}' is required by the template.")
+            continue
+        resolved[name] = _validate_runtime_string(
+            raw_values[name],
+            field_name=f"Runtime secret value '{name}'",
+            strip=False,
+        )
+    return resolved
 
 
 def _apply_plain_parameter_rules(
@@ -381,6 +537,89 @@ def _validate_plain_default(
         return value
 
     raise ValueError(f"Unsupported template parameter type '{parameter_type}'.")
+
+
+def _validate_runtime_parameter_value(
+    parameter: Mapping[str, Any],
+    value: object,
+) -> Any:
+    parameter_type = str(parameter["type"])
+    name = str(parameter["name"])
+    max_length = parameter.get("max_length")
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_STRING:
+        return _validate_runtime_string(
+            value,
+            field_name=f"Runtime parameter '{name}'",
+            max_length=max_length if isinstance(max_length, int) else None,
+        )
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_SECRET:
+        return _validate_runtime_string(
+            value,
+            field_name=f"Runtime parameter '{name}'",
+            strip=False,
+        )
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_ENUM:
+        candidate = _validate_runtime_string(value, field_name=f"Runtime parameter '{name}'")
+        enum_values = parameter.get("enum_values")
+        if not isinstance(enum_values, list) or candidate not in enum_values:
+            raise ValueError(f"Runtime parameter '{name}' must be one of the template enum values.")
+        return candidate
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_HOSTNAME_LABEL:
+        candidate = _validate_runtime_string(value, field_name=f"Runtime parameter '{name}'").lower()
+        if not TEMPLATE_HOSTNAME_LABEL_PATTERN.fullmatch(candidate):
+            raise ValueError(f"Runtime parameter '{name}' must be a safe hostname label.")
+        return candidate
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_SLUG:
+        candidate = _validate_runtime_string(value, field_name=f"Runtime parameter '{name}'").lower()
+        if not TEMPLATE_SLUG_PATTERN.fullmatch(candidate):
+            raise ValueError(f"Runtime parameter '{name}' must be a safe slug.")
+        return candidate
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_NUMBER:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"Runtime parameter '{name}' must be a number.")
+        return value
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_BOOLEAN:
+        if not isinstance(value, bool):
+            raise ValueError(f"Runtime parameter '{name}' must be a boolean.")
+        return value
+
+    if parameter_type == TEMPLATE_PARAMETER_TYPE_PORT_FROM_SAFE_RANGE:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"Runtime parameter '{name}' must be an integer port.")
+        if not TEMPLATE_SAFE_PORT_MIN <= value <= TEMPLATE_SAFE_PORT_MAX:
+            raise ValueError(
+                f"Runtime parameter '{name}' must be between {TEMPLATE_SAFE_PORT_MIN} and {TEMPLATE_SAFE_PORT_MAX}."
+            )
+        return value
+
+    raise ValueError(f"Unsupported template parameter type '{parameter_type}'.")
+
+
+def _validate_runtime_string(
+    value: object,
+    *,
+    field_name: str,
+    strip: bool = True,
+    max_length: int | None = None,
+) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+
+    candidate = value.strip() if strip else value
+    if not candidate:
+        raise ValueError(f"{field_name} is required.")
+    if any(character in candidate for character in ("\x00", "\r", "\n")):
+        raise ValueError(f"{field_name} contains unsafe control characters.")
+    if max_length is not None and len(candidate) > max_length:
+        raise ValueError(f"{field_name} exceeds max_length of {max_length}.")
+    return candidate
 
 
 def _key_parts(key: object) -> list[str]:

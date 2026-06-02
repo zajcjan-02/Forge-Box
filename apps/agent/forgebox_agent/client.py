@@ -10,6 +10,7 @@ from forgebox_agent.jobs import AgentJob
 from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.restore import RestoreExecutionContext, RestoreResult
 from forgebox_agent.system_info import AgentSystemInfo
+from forgebox_agent.templates.execution import TemplateDeploymentExecutionContext
 
 
 class ForgeBoxAgentClient:
@@ -177,6 +178,22 @@ class ForgeBoxAgentClient:
                 "error_message": error_message,
             },
         )
+
+    def get_deployment_execution_context(
+        self,
+        identity: AgentIdentity,
+        deployment_id: str,
+        job_id: str,
+    ) -> TemplateDeploymentExecutionContext:
+        payload = self._request_json(
+            "POST",
+            f"/api/v1/agents/deployments/{deployment_id}/execution-context",
+            json={
+                **self._agent_auth_payload(identity),
+                "job_id": job_id,
+            },
+        )
+        return TemplateDeploymentExecutionContext.model_validate(payload)
 
     def get_backup_run_context(
         self,

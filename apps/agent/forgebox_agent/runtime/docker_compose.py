@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 import subprocess
 
 from forgebox_agent.runtime.base import RuntimeAdapter
@@ -14,6 +15,8 @@ from forgebox_agent.templates import (
     render_compose_for_template,
     template_result_ports,
     validate_template_deployment_name,
+    validate_template_runtime_parameter_values,
+    validate_template_runtime_secret_values,
 )
 
 SMOKE_PROJECT_NAME = "forgebox-smoke-app"
@@ -24,6 +27,7 @@ SMOKE_URL = "http://localhost:18080"
 COMMAND_TIMEOUT_SECONDS = 20
 DOCKER_SERVER_VERSION_COMMAND = ["docker", "version", "--format", "{{.Server.Version}}"]
 DOCKER_COMPOSE_VERSION_COMMAND = ["docker", "compose", "version", "--short"]
+TEMPLATE_ENV_FILE_NAME = ".env"
 
 
 @dataclass
@@ -164,7 +168,14 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
             log_messages=log_messages,
         )
 
-    def deploy_template(self, template_id: str, deployment_name: str) -> RuntimeActionResult:
+    def deploy_template(
+        self,
+        template_id: str,
+        deployment_name: str,
+        *,
+        parameters: dict[str, Any] | None = None,
+        secrets: dict[str, str] | None = None,
+    ) -> RuntimeActionResult:
         if not self.enabled:
             return self._disabled_result()
 
@@ -185,15 +196,50 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
                 runtime=RUNTIME_NAME_DOCKER_COMPOSE,
             )
 
+        try:
+            resolved_parameters = validate_template_runtime_parameter_values(template.parameters, parameters)
+            resolved_secrets = validate_template_runtime_secret_values(template.secrets, secrets)
+        except ValueError as exc:
+            return RuntimeActionResult(
+                success=False,
+                message=str(exc),
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            )
+
         compose_project_dir = self._ensure_project_dir(deployment_name)
         compose_file = self._compose_file_for(deployment_name)
-        compose_text = render_compose_for_template(template_id, deployment_name)
-        compose_file.write_text(compose_text, encoding="utf-8")
-
         log_messages = [
             f"Using runtime directory {self.runtime_dir}",
             f"Rendering trusted template {template_id} to {compose_file}",
         ]
+
+        env_values = self._build_template_env_values(resolved_parameters, resolved_secrets)
+        env_file = None
+        if env_values:
+            env_file = self._write_template_env_file(compose_project_dir, env_values)
+            log_messages.append(f"Writing environment file to {env_file}")
+            if self._set_restrictive_permissions_best_effort(env_file):
+                log_messages.append(f"Applied restrictive permissions to {env_file}")
+            else:
+                log_messages.append(f"Could not apply restrictive permissions to {env_file}")
+
+        try:
+            compose_text = render_compose_for_template(
+                template_id,
+                deployment_name,
+                parameters=resolved_parameters,
+                secrets=resolved_secrets,
+                env_file_name=TEMPLATE_ENV_FILE_NAME if env_values else None,
+            )
+        except ValueError as exc:
+            return RuntimeActionResult(
+                success=False,
+                message=str(exc),
+                runtime=RUNTIME_NAME_DOCKER_COMPOSE,
+            )
+
+        compose_file.write_text(compose_text, encoding="utf-8")
+
         up_result = self._run(self._compose_command_for(deployment_name, compose_file, ["up", "-d"]))
         log_messages.extend(self._command_logs(up_result))
         if not up_result.succeeded:
@@ -231,6 +277,7 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
                 "runtime_deployment_id": deployment_name,
                 "working_directory": str(compose_project_dir),
                 "compose_file": str(compose_file),
+                "env_file": str(env_file) if env_file is not None else None,
                 "status": "running",
                 "ports": template_result_ports(template.id),
                 "ps_output": ps_result.stdout,
@@ -526,12 +573,55 @@ class DockerComposeRuntimeAdapter(RuntimeAdapter):
     def _compose_file_for(self, project_name: str) -> Path:
         return self._compose_project_dir_for(project_name) / "docker-compose.yml"
 
+    def _env_file_for(self, project_name: str) -> Path:
+        return self._compose_project_dir_for(project_name) / TEMPLATE_ENV_FILE_NAME
+
     def _ensure_project_dir(self, project_name: str) -> Path:
         compose_project_dir = self._compose_project_dir_for(project_name)
         if not self._path_is_within_runtime_dir(compose_project_dir):
             raise RuntimeError("Resolved compose project directory escapes the runtime directory.")
         compose_project_dir.mkdir(parents=True, exist_ok=True)
         return compose_project_dir
+
+    def _build_template_env_values(
+        self,
+        parameters: dict[str, Any],
+        secrets: dict[str, str],
+    ) -> dict[str, str]:
+        env_values: dict[str, str] = {}
+        for name, value in parameters.items():
+            env_values[self._env_var_name(name)] = str(value)
+        for name, value in secrets.items():
+            env_values[self._env_var_name(name)] = value
+        return env_values
+
+    def _write_template_env_file(
+        self,
+        compose_project_dir: Path,
+        env_values: dict[str, str],
+    ) -> Path:
+        env_file = compose_project_dir / TEMPLATE_ENV_FILE_NAME
+        if not self._path_is_within_runtime_dir(env_file):
+            raise RuntimeError("Resolved environment file path escapes the runtime directory.")
+        env_file.write_text(self._render_env_file_contents(env_values), encoding="utf-8")
+        return env_file
+
+    @staticmethod
+    def _render_env_file_contents(env_values: dict[str, str]) -> str:
+        lines = [f"{key}={value}" for key, value in sorted(env_values.items())]
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _env_var_name(name: str) -> str:
+        return name.upper()
+
+    @staticmethod
+    def _set_restrictive_permissions_best_effort(path: Path) -> bool:
+        try:
+            path.chmod(0o600)
+        except OSError:
+            return False
+        return True
 
     def _resolve_deployment_target(self, deployment_name: str) -> tuple[Path, Path] | RuntimeActionResult:
         try:

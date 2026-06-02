@@ -9,6 +9,7 @@ from forgebox_agent.jobs import AgentJob, AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot
 from forgebox_agent.restore import RestoreExecutionContext, RestoreResult
 from forgebox_agent.runtime import RuntimeActionResult
+from forgebox_agent.templates.execution import TemplateDeploymentExecutionContext
 
 
 def _identity() -> AgentIdentity:
@@ -938,7 +939,11 @@ def test_template_deploy_job_rejects_unknown_template_before_start() -> None:
             return AgentJob(
                 id="job-1",
                 type="runtime.compose.deploy_template",
-                payload={"template_id": "missing-template", "deployment_name": "whoami-demo"},
+                payload={
+                    "template_id": "missing-template",
+                    "deployment_name": "whoami-demo",
+                    "deployment_id": "33333333-3333-3333-3333-333333333333",
+                },
             )
 
         def start_job(self, identity: AgentIdentity, job_id: str):
@@ -986,6 +991,7 @@ def test_template_deploy_job_rejects_unsafe_payload_keys_before_start() -> None:
                 payload={
                     "template_id": "whoami",
                     "deployment_name": "whoami-demo",
+                    "deployment_id": "33333333-3333-3333-3333-333333333333",
                     "image": "nginx:latest",
                 },
             )
@@ -1032,7 +1038,11 @@ def test_template_deploy_job_completes_with_safe_result() -> None:
             return AgentJob(
                 id="job-1",
                 type="runtime.compose.deploy_template",
-                payload={"template_id": "whoami", "deployment_name": "whoami-demo"},
+                payload={
+                    "template_id": "whoami-parameterized",
+                    "deployment_name": "whoami-demo",
+                    "deployment_id": "33333333-3333-3333-3333-333333333333",
+                },
             )
 
         def start_job(self, identity: AgentIdentity, job_id: str):
@@ -1049,6 +1059,26 @@ def test_template_deploy_job_completes_with_safe_result() -> None:
         def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
             raise AssertionError("fail_job should not be called for successful template deploys")
 
+        def get_deployment_execution_context(
+            self,
+            identity: AgentIdentity,
+            deployment_id: str,
+            job_id: str,
+        ) -> TemplateDeploymentExecutionContext:
+            assert deployment_id == "33333333-3333-3333-3333-333333333333"
+            assert job_id == "job-1"
+            return TemplateDeploymentExecutionContext.model_validate(
+                {
+                    "job_id": "job-1",
+                    "deployment_id": deployment_id,
+                    "template_id": "whoami-parameterized",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "parameters": {"site_name": "ForgeBox Demo"},
+                    "secrets": {"admin_password": "stored-secret-value"},
+                }
+            )
+
         def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
             raise AssertionError("reject_job should not be called for valid template deploys")
 
@@ -1065,19 +1095,22 @@ def test_template_deploy_job_completes_with_safe_result() -> None:
         def deploy_smoke_app(self):
             raise AssertionError("deploy_smoke_app should not be called")
 
-        def deploy_template(self, template_id: str, deployment_name: str):
-            assert template_id == "whoami"
+        def deploy_template(self, template_id: str, deployment_name: str, *, parameters=None, secrets=None):
+            assert template_id == "whoami-parameterized"
             assert deployment_name == "whoami-demo"
+            assert parameters == {"site_name": "ForgeBox Demo"}
+            assert secrets == {"admin_password": "stored-secret-value"}
             return RuntimeActionResult(
                 success=True,
-                message="Template Whoami deployed.",
+                message="Template Whoami deployed for stored-secret-value",
                 details={
-                    "template_id": "whoami",
+                    "template_id": "whoami-parameterized",
                     "deployment_name": "whoami-demo",
                     "project_name": "whoami-demo",
-                    "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                    "ports": [{"name": "http", "url": "http://localhost:18091"}],
+                    "note": "stored-secret-value must not leak",
                 },
-                log_messages=["Rendering trusted template whoami."],
+                log_messages=["Rendering trusted template whoami-parameterized with stored-secret-value."],
             )
 
         def list_deployments(self):
@@ -1099,18 +1132,20 @@ def test_template_deploy_job_completes_with_safe_result() -> None:
 
     runner.poll_and_process(_identity())
 
-    assert "Deploying built-in template whoami as whoami-demo" in client.logs
-    assert "Rendering trusted template whoami." in client.logs
+    assert "Requesting template deployment execution context for whoami-demo" in client.logs
+    assert "Deploying built-in template whoami-parameterized as whoami-demo" in client.logs
+    assert all("stored-secret-value" not in message for message in client.logs)
     assert client.completed == [
         {
             "success": True,
-            "message": "Template Whoami deployed.",
+            "message": "Template Whoami deployed for [REDACTED]",
             "runtime": "docker_compose",
             "details": {
-                "template_id": "whoami",
+                "template_id": "whoami-parameterized",
                 "deployment_name": "whoami-demo",
                 "project_name": "whoami-demo",
-                "ports": [{"name": "http", "url": "http://localhost:18081"}],
+                "ports": [{"name": "http", "url": "http://localhost:18091"}],
+                "note": "[REDACTED] must not leak",
             },
         }
     ]
@@ -1126,7 +1161,11 @@ def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
             return AgentJob(
                 id="job-1",
                 type="runtime.compose.deploy_template",
-                payload={"template_id": "whoami", "deployment_name": "whoami-demo"},
+                payload={
+                    "template_id": "whoami-parameterized",
+                    "deployment_name": "whoami-demo",
+                    "deployment_id": "33333333-3333-3333-3333-333333333333",
+                },
             )
 
         def start_job(self, identity: AgentIdentity, job_id: str):
@@ -1143,6 +1182,24 @@ def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
             self.failures.append(error_message)
             return {"status": "failed"}
 
+        def get_deployment_execution_context(
+            self,
+            identity: AgentIdentity,
+            deployment_id: str,
+            job_id: str,
+        ) -> TemplateDeploymentExecutionContext:
+            return TemplateDeploymentExecutionContext.model_validate(
+                {
+                    "job_id": job_id,
+                    "deployment_id": deployment_id,
+                    "template_id": "whoami-parameterized",
+                    "deployment_name": "whoami-demo",
+                    "runtime_deployment_id": "whoami-demo",
+                    "parameters": {"site_name": "ForgeBox Demo"},
+                    "secrets": {"admin_password": "stored-secret-value"},
+                }
+            )
+
         def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
             raise AssertionError("reject_job should not be called for valid template deploys")
 
@@ -1159,11 +1216,11 @@ def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
         def deploy_smoke_app(self):
             raise AssertionError("deploy_smoke_app should not be called")
 
-        def deploy_template(self, template_id: str, deployment_name: str):
+        def deploy_template(self, template_id: str, deployment_name: str, *, parameters=None, secrets=None):
             return RuntimeActionResult(
                 success=False,
-                message="Template deploy failed. bind: address already in use",
-                log_messages=["stderr: bind: address already in use"],
+                message="Template deploy failed. stored-secret-value bind: address already in use",
+                log_messages=["stderr: stored-secret-value bind: address already in use"],
             )
 
         def list_deployments(self):
@@ -1185,8 +1242,8 @@ def test_template_deploy_job_fails_on_adapter_error_after_start() -> None:
 
     runner.poll_and_process(_identity())
 
-    assert "stderr: bind: address already in use" in client.logs
-    assert client.failures == ["Template deploy failed. bind: address already in use"]
+    assert "stderr: [REDACTED] bind: address already in use" in client.logs
+    assert client.failures == ["Template deploy failed. [REDACTED] bind: address already in use"]
 
 
 def test_restore_job_runner_completes_with_restore_context_and_restore_run_routes() -> None:

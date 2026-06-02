@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 from typing import Protocol
 
@@ -48,7 +48,13 @@ from forgebox_agent.restore import (
     RestoreResult,
 )
 from forgebox_agent.runtime import FakeRuntimeAdapter, RuntimeActionResult, RuntimeAdapter
-from forgebox_agent.security import sanitize_json_mapping, sanitize_text
+from forgebox_agent.security import (
+    redact_known_secret_values,
+    redact_known_secret_values_in_value,
+    sanitize_json_mapping,
+    sanitize_text,
+)
+from forgebox_agent.templates.execution import TemplateDeploymentExecutionContext
 
 LOGGER = logging.getLogger("forgebox_agent.jobs")
 
@@ -85,6 +91,12 @@ class AgentJobClient(Protocol):
         job_id: str,
         error_message: str,
     ) -> dict[str, Any]: ...
+    def get_deployment_execution_context(
+        self,
+        identity: AgentIdentity,
+        deployment_id: str,
+        job_id: str,
+    ) -> TemplateDeploymentExecutionContext: ...
     def get_backup_run_context(
         self,
         identity: AgentIdentity,
@@ -288,19 +300,7 @@ class AgentJobRunner:
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.deploy_smoke_app())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
-            template_id = str(job.payload["template_id"]).strip()
-            deployment_name = str(job.payload["deployment_name"]).strip()
-            self.client.append_job_log(
-                identity,
-                job.id,
-                "info",
-                f"Deploying built-in template {template_id} as {deployment_name}",
-            )
-            return self._execute_runtime_action(
-                identity,
-                job,
-                self.runtime_adapter.deploy_template(template_id, deployment_name),
-            )
+            return self._execute_template_deploy_job(identity, job)
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
             return self._execute_runtime_action(identity, job, self.runtime_adapter.list_deployments())
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT:
@@ -359,14 +359,24 @@ class AgentJobRunner:
         identity: AgentIdentity,
         job: AgentJob,
         result: RuntimeActionResult,
+        *,
+        secret_values: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         for message in result.log_messages:
-            self.client.append_job_log(identity, job.id, "info", sanitize_text(message))
+            self.client.append_job_log(
+                identity,
+                job.id,
+                "info",
+                self._sanitize_runtime_text(message, secret_values),
+            )
         if not result.success:
-            raise RuntimeJobExecutionError(sanitize_text(result.message))
-        return sanitize_json_mapping(
-            result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True)
+            raise RuntimeJobExecutionError(self._sanitize_runtime_text(result.message, secret_values))
+
+        sanitized_result = redact_known_secret_values_in_value(
+            result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True),
+            secret_values,
         )
+        return sanitize_json_mapping(sanitized_result)
 
     def _execute_backup_action(
         self,
@@ -488,6 +498,49 @@ class AgentJobRunner:
         result = self.restore_executor.restore_as_new_deployment(context)
         return self._execute_restore_action(identity, job, result)
 
+    def _execute_template_deploy_job(
+        self,
+        identity: AgentIdentity,
+        job: AgentJob,
+    ) -> dict[str, Any]:
+        template_id = str(job.payload["template_id"]).strip()
+        deployment_name = str(job.payload["deployment_name"]).strip()
+        deployment_id = str(job.payload["deployment_id"]).strip()
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Requesting template deployment execution context for {deployment_name}",
+        )
+        context = self.client.get_deployment_execution_context(identity, deployment_id, job.id)
+        self._validate_template_deployment_context_against_job(job, context)
+        self.client.append_job_log(
+            identity,
+            job.id,
+            "info",
+            f"Deploying built-in template {template_id} as {deployment_name}",
+        )
+
+        secret_values = tuple(context.secrets.values())
+        try:
+            result = self.runtime_adapter.deploy_template(
+                context.template_id,
+                context.deployment_name,
+                parameters=context.parameters,
+                secrets=context.secrets,
+            )
+        except Exception as exc:
+            raise RuntimeJobExecutionError(
+                self._sanitize_runtime_text(str(exc), secret_values)
+            ) from exc
+
+        return self._execute_runtime_action(
+            identity,
+            job,
+            result,
+            secret_values=secret_values,
+        )
+
     @staticmethod
     def _validate_restore_context_against_job(
         payload: RestoreCreateRunJobPayload,
@@ -502,6 +555,30 @@ class AgentJobRunner:
             raise RuntimeJobExecutionError("Restore context backup_run_id does not match the active job.")
         if context.new_deployment_name != payload.new_deployment_name:
             raise RuntimeJobExecutionError("Restore context new_deployment_name does not match the active job.")
+
+    @staticmethod
+    def _validate_template_deployment_context_against_job(
+        job: AgentJob,
+        context: TemplateDeploymentExecutionContext,
+    ) -> None:
+        if context.job_id != job.id:
+            raise RuntimeJobExecutionError("Template deployment context job_id does not match the active job.")
+        if context.deployment_id != str(job.payload["deployment_id"]).strip():
+            raise RuntimeJobExecutionError(
+                "Template deployment context deployment_id does not match the active job."
+            )
+        if context.template_id != str(job.payload["template_id"]).strip():
+            raise RuntimeJobExecutionError(
+                "Template deployment context template_id does not match the active job."
+            )
+        if context.deployment_name != str(job.payload["deployment_name"]).strip():
+            raise RuntimeJobExecutionError(
+                "Template deployment context deployment_name does not match the active job."
+            )
+
+    @staticmethod
+    def _sanitize_runtime_text(value: str, secret_values: Sequence[str] | None) -> str:
+        return sanitize_text(redact_known_secret_values(value, secret_values))
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

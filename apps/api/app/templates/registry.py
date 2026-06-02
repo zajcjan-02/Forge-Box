@@ -29,8 +29,51 @@ WHOAMI_TEMPLATE = AppTemplateRead(
     ],
 )
 
+WHOAMI_PARAMETERIZED_TEMPLATE = AppTemplateRead(
+    id="whoami-parameterized",
+    name="Whoami Parameterized",
+    version="1.0.0",
+    description="Whoami with validated parameters and injected secret-backed environment values.",
+    runtime="docker_compose",
+    category="testing",
+    is_builtin=True,
+    is_deployable=True,
+    requires=AppTemplateRequirementsRead(
+        docker=True,
+        compose=True,
+        minimum_memory_mb=64,
+    ),
+    default_ports=[
+        AppTemplatePortRead(
+            name="http",
+            container_port=80,
+            host_port=18091,
+            protocol="tcp",
+        )
+    ],
+    parameters=[
+        {
+            "name": "site_name",
+            "type": "string",
+            "required": True,
+            "default": "ForgeBox Demo",
+            "max_length": 80,
+            "description": "Safe display name injected into the runtime environment.",
+        }
+    ],
+    secrets=[
+        {
+            "name": "admin_password",
+            "required": True,
+            "source": "existing_secret_ref",
+            "description": "Stored secret reference resolved only for the assigned agent at deploy time.",
+        }
+    ],
+)
+
 APP_TEMPLATES: dict[str, AppTemplateRead] = {
     WHOAMI_TEMPLATE.id: WHOAMI_TEMPLATE,
+    WHOAMI_PARAMETERIZED_TEMPLATE.id: WHOAMI_PARAMETERIZED_TEMPLATE,
 }
 
 

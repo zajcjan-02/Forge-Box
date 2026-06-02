@@ -123,7 +123,7 @@ def validate_template_deploy_payload(payload: dict[str, Any]) -> None:
             f"runtime.compose.deploy_template payload field '{unknown_keys[0]}' is not allowed."
         )
 
-    missing_keys = [key for key in ("template_id", "deployment_name") if key not in payload]
+    missing_keys = [key for key in ("template_id", "deployment_name", "deployment_id") if key not in payload]
     if missing_keys:
         raise ValueError(
             f"runtime.compose.deploy_template payload field '{missing_keys[0]}' is required."

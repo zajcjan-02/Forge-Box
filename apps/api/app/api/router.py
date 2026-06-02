@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.v1.agent_deployments import router as agent_deployments_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.agent_backups import router as agent_backups_router
 from app.api.v1.agent_jobs import router as agent_jobs_router
@@ -23,6 +24,7 @@ api_router.include_router(system_router, prefix="/system", tags=["system"])
 api_router.include_router(auth_router)
 api_router.include_router(agent_join_tokens_router)
 api_router.include_router(agent_backups_router)
+api_router.include_router(agent_deployments_router)
 api_router.include_router(agent_jobs_router)
 api_router.include_router(agent_restores_router)
 api_router.include_router(agents_router)

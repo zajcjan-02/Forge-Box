@@ -191,6 +191,75 @@ def test_deploy_template_writes_compose_under_runtime_dir_and_uses_allowlisted_a
     assert result.details["ports"] == [{"name": "http", "url": "http://localhost:18081"}]
 
 
+def test_parameterized_template_deploy_writes_env_file_under_runtime_dir_and_attempts_restrictive_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    chmod_calls: list[tuple[Path, int]] = []
+    original_chmod = Path.chmod
+
+    def command_runner(args: list[str], timeout_seconds: int) -> CommandResult:
+        calls.append(list(args))
+        if args[-1] == "ps":
+            return CommandResult(args=args, return_code=0, stdout="NAME IMAGE COMMAND SERVICE", stderr="")
+        return CommandResult(args=args, return_code=0, stdout="", stderr="")
+
+    def recording_chmod(path: Path, mode: int) -> None:
+        chmod_calls.append((path, mode))
+        return original_chmod(path, mode)
+
+    monkeypatch.setattr(Path, "chmod", recording_chmod)
+    test_dir = _make_test_dir("deploy-parameterized-template")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=command_runner,
+        )
+
+        result = adapter.deploy_template(
+            "whoami-parameterized",
+            "whoami-parameterized-demo",
+            parameters={"site_name": "ForgeBox Demo"},
+            secrets={"admin_password": "stored-secret-value"},
+        )
+
+        compose_file = test_dir / "compose" / "whoami-parameterized-demo" / "docker-compose.yml"
+        env_file = test_dir / "compose" / "whoami-parameterized-demo" / ".env"
+        compose_text = compose_file.read_text(encoding="utf-8")
+        env_text = env_file.read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert result.success is True
+    assert "env_file" in compose_text
+    assert env_text == "ADMIN_PASSWORD=stored-secret-value\nSITE_NAME=ForgeBox Demo\n"
+    assert calls == [
+        [
+            "docker",
+            "compose",
+            "-p",
+            "whoami-parameterized-demo",
+            "-f",
+            str(compose_file),
+            "up",
+            "-d",
+        ],
+        [
+            "docker",
+            "compose",
+            "-p",
+            "whoami-parameterized-demo",
+            "-f",
+            str(compose_file),
+            "ps",
+        ],
+    ]
+    assert (env_file, 0o600) in chmod_calls
+    assert result.details["env_file"] == str(env_file)
+
+
 def test_stop_and_remove_use_expected_command_args_and_runtime_dir() -> None:
     calls: list[list[str]] = []
 
@@ -468,6 +537,42 @@ def test_deploy_template_rejects_unknown_template_and_invalid_name() -> None:
     assert unknown_result.message == "Unknown app template."
     assert invalid_name_result.success is False
     assert "deployment_name must match" in invalid_name_result.message
+
+
+def test_parameterized_template_deploy_rejects_unknown_inputs_and_unsafe_secret_values() -> None:
+    test_dir = _make_test_dir("deploy-parameterized-template-rejections")
+
+    try:
+        adapter = DockerComposeRuntimeAdapter(
+            enabled=True,
+            runtime_dir=test_dir,
+            command_runner=lambda args, timeout_seconds: CommandResult(
+                args=args,
+                return_code=0,
+                stdout="",
+                stderr="",
+            ),
+        )
+
+        unknown_parameter_result = adapter.deploy_template(
+            "whoami-parameterized",
+            "whoami-demo",
+            parameters={"unknown_flag": "bad"},
+            secrets={"admin_password": "stored-secret-value"},
+        )
+        unsafe_secret_result = adapter.deploy_template(
+            "whoami-parameterized",
+            "whoami-demo",
+            parameters={"site_name": "ForgeBox Demo"},
+            secrets={"admin_password": "line1\nline2"},
+        )
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert unknown_parameter_result.success is False
+    assert "unknown_flag" in unknown_parameter_result.message
+    assert unsafe_secret_result.success is False
+    assert "unsafe control characters" in unsafe_secret_result.message
 
 
 @pytest.mark.parametrize(
