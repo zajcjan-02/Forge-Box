@@ -24,6 +24,7 @@ class JobListItem(BaseModel):
     deployment_id: UUID | None = None
     type: str
     status: str
+    correlation_id: str | None = None
     created_at: datetime
     completed_at: datetime | None
 
@@ -39,6 +40,7 @@ class JobRead(BaseModel):
     deployment_id: UUID | None = None
     type: str
     status: str
+    correlation_id: str | None = None
     payload: dict[str, Any]
     result: dict[str, Any] | None
     error_message: str | None
@@ -96,6 +98,7 @@ class AgentAuthRequest(BaseModel):
 class AgentJobPayload(BaseModel):
     id: UUID
     type: str
+    correlation_id: str | None = None
     payload: dict[str, Any]
 
 

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_DEPLOYMENT_CREATED,
@@ -34,13 +35,20 @@ router = APIRouter(prefix="/runtime", tags=["runtime"])
 
 @router.post("/agents/{agent_id}/inspect", response_model=RuntimeJobQueuedResponse, status_code=status.HTTP_201_CREATED)
 def queue_runtime_inspect_endpoint(
+    request: Request,
     agent_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeJobQueuedResponse:
     del payload
     try:
-        return RuntimeJobQueuedResponse(job=queue_runtime_inspect_job(db, agent_id))
+        return RuntimeJobQueuedResponse(
+            job=queue_runtime_inspect_job(
+                db,
+                agent_id,
+                correlation_id=get_correlation_id(request),
+            )
+        )
     except Exception as exc:
         raise_job_api_error(exc)
 
@@ -59,7 +67,11 @@ def queue_smoke_app_deploy_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = queue_smoke_app_deploy_job(db, agent_id)
+        deployment, job = queue_smoke_app_deploy_job(
+            db,
+            agent_id,
+            correlation_id=get_correlation_id(request),
+        )
         safe_record_request_audit_event(
             db,
             request,
@@ -84,13 +96,20 @@ def queue_smoke_app_deploy_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def queue_smoke_app_list_endpoint(
+    request: Request,
     agent_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeJobQueuedResponse:
     del payload
     try:
-        return RuntimeJobQueuedResponse(job=queue_smoke_app_list_job(db, agent_id))
+        return RuntimeJobQueuedResponse(
+            job=queue_smoke_app_list_job(
+                db,
+                agent_id,
+                correlation_id=get_correlation_id(request),
+            )
+        )
     except Exception as exc:
         raise_job_api_error(exc)
 
@@ -101,13 +120,18 @@ def queue_smoke_app_list_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def queue_smoke_app_stop_endpoint(
+    request: Request,
     agent_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = queue_smoke_app_stop_job(db, agent_id)
+        deployment, job = queue_smoke_app_stop_job(
+            db,
+            agent_id,
+            correlation_id=get_correlation_id(request),
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -127,7 +151,11 @@ def queue_smoke_app_remove_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = queue_smoke_app_remove_job(db, agent_id)
+        deployment, job = queue_smoke_app_remove_job(
+            db,
+            agent_id,
+            correlation_id=get_correlation_id(request),
+        )
         safe_record_request_audit_event(
             db,
             request,

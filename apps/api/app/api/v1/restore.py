@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_RESTORE_RUN_CREATED,
@@ -48,6 +49,7 @@ def create_restore_run_endpoint(
             target_agent_id=payload.target_agent_id,
             new_deployment_name=payload.new_deployment_name,
             mode=payload.mode,
+            correlation_id=get_correlation_id(request),
         )
         _record_restore_run_created_audit_event(
             db,
@@ -127,6 +129,7 @@ def restore_backup_as_new_endpoint(
             backup_run_id=backup_run_id,
             target_agent_id=payload.target_agent_id,
             new_deployment_name=payload.new_deployment_name,
+            correlation_id=get_correlation_id(request),
         )
         _record_restore_run_created_audit_event(
             db,

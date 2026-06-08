@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_JOB_CANCELLED,
@@ -43,6 +44,7 @@ def create_job_endpoint(
             agent_id=payload.agent_id,
             job_type=payload.type,
             payload=payload.payload,
+            correlation_id=get_correlation_id(request),
         )
         safe_record_request_audit_event(
             db,

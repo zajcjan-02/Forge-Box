@@ -4,6 +4,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from forgebox_agent.backup import BackupArtifactResult, BackupExecutionContext
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob, AgentJobRunner
 from forgebox_agent.metrics import MetricSnapshot
@@ -93,6 +94,370 @@ def test_ping_job_starts_logs_and_completes_in_order() -> None:
     assert job is not None
     assert [call[0] for call in client.calls] == ["poll", "start", "log", "complete"]
     assert client.calls[-1][1] == {"message": "pong"}
+
+
+def test_runtime_job_emits_job_and_runtime_audit_events_with_correlation_id() -> None:
+    class StubClient:
+        def __init__(self) -> None:
+            self.audit_events: list[dict[str, object]] = []
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id="job-1",
+                type="runtime.compose.deploy_smoke_app",
+                correlation_id="corr-job-1",
+                payload={},
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def submit_audit_event(self, identity: AgentIdentity, **payload):
+            self.audit_events.append(payload)
+            return {"status": "ok"}
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubRuntimeAdapter:
+        def inspect_capabilities(self):
+            raise AssertionError("inspect_capabilities should not be called")
+
+        def deploy_smoke_app(self):
+            return RuntimeActionResult(
+                success=True,
+                message="Smoke app deployed.",
+                details={"project_name": "forgebox-smoke-app"},
+                log_messages=["deploying"],
+            )
+
+        def list_deployments(self):
+            raise AssertionError("list_deployments should not be called")
+
+        def refresh_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("refresh_deployment should not be called")
+
+        def start_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("start_deployment should not be called")
+
+        def stop_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("stop_deployment should not be called")
+
+        def restart_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("restart_deployment should not be called")
+
+        def remove_deployment(self, deployment_name: str, template_id: str | None = None):
+            raise AssertionError("remove_deployment should not be called")
+
+        def stop_smoke_app(self):
+            raise AssertionError("stop_smoke_app should not be called")
+
+        def remove_smoke_app(self):
+            raise AssertionError("remove_smoke_app should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        runtime_adapter=StubRuntimeAdapter(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert [event["event_type"] for event in client.audit_events] == [
+        "agent.job.polled",
+        "agent.job.started",
+        "agent.runtime.action_started",
+        "agent.runtime.action_completed",
+        "agent.job.completed",
+    ]
+    assert all(event["correlation_id"] == "corr-job-1" for event in client.audit_events)
+    assert client.audit_events[2]["resource_type"] == "system"
+    assert client.completed == [
+        {
+            "success": True,
+            "message": "Smoke app deployed.",
+            "runtime": "docker_compose",
+            "details": {"project_name": "forgebox-smoke-app"},
+        }
+    ]
+
+
+def test_backup_job_emits_backup_audit_events() -> None:
+    job_id = str(uuid4())
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.audit_events: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="backup.deployment.create",
+                correlation_id="corr-backup-1",
+                payload={
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called for backup runs")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            return BackupExecutionContext.model_validate(
+                    {
+                        "backup_run_id": str(backup_run_id),
+                        "policy_id": str(policy_id),
+                        "job_id": job_id,
+                        "deployment_id": str(deployment_id),
+                        "deployment_name": "whoami-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": "whoami-demo.tar.gz",
+                    "deployment_metadata": {"template_id": "whoami"},
+                    "runtime": "docker_compose",
+                    "runtime_deployment_id": "whoami-demo",
+                    "compose_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                    "named_volumes": [],
+                }
+            )
+
+        def complete_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, result):
+            return {"status": "succeeded"}
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            raise AssertionError("fail_backup_run should not be called")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def submit_audit_event(self, identity: AgentIdentity, **payload):
+            self.audit_events.append(payload)
+            return {"status": "ok"}
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class StubBackupExecutor:
+        def create_deployment_backup(self, context):
+            return BackupArtifactResult(
+                message="Backup archive created.",
+                artifact_name="whoami-demo.tar.gz",
+                artifact_path="/var/lib/forgebox-agent/backups/whoami-demo.tar.gz",
+                size_bytes=4096,
+                checksum_sha256="a" * 64,
+                log_messages=["backup created"],
+            )
+
+        def verify_deployment_backup(self, context):
+            raise AssertionError("verify_deployment_backup should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=StubBackupExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert [event["event_type"] for event in client.audit_events] == [
+        "agent.job.polled",
+        "agent.job.started",
+        "agent.backup.started",
+        "agent.backup.completed",
+        "agent.job.completed",
+    ]
+    assert client.audit_events[2]["resource_type"] == "backup_run"
+    assert client.audit_events[2]["resource_id"] == str(backup_run_id)
+    assert all(event["correlation_id"] == "corr-backup-1" for event in client.audit_events)
+
+
+def test_restore_job_emits_restore_failure_audit_event() -> None:
+    job_id = str(uuid4())
+    backup_run_id = uuid4()
+    restore_run_id = uuid4()
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.audit_events: list[dict[str, object]] = []
+            self.failures: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="restore.deployment.create_new",
+                correlation_id="corr-restore-1",
+                payload={
+                    "restore_run_id": str(restore_run_id),
+                    "backup_run_id": str(backup_run_id),
+                    "new_deployment_name": "whoami-restored",
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def get_restore_run_context(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            return RestoreExecutionContext.model_validate(
+                    {
+                        "restore_run_id": str(restore_run_id),
+                        "backup_run_id": str(backup_run_id),
+                        "job_id": job_id,
+                        "source_deployment_id": str(uuid4()),
+                        "source_deployment_name": "whoami-demo",
+                    "target_agent_id": identity.agent_id,
+                    "target_node_id": identity.node_id,
+                    "new_deployment_name": "whoami-restored",
+                    "restore_mode": "restore_as_new_deployment",
+                    "artifact_name": "whoami-demo.tar.gz",
+                    "artifact_path": "/var/lib/forgebox-agent/backups/whoami-demo.tar.gz",
+                    "source_deployment_metadata": {"template_id": "whoami"},
+                }
+            )
+
+        def start_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str):
+            return {"status": "running"}
+
+        def complete_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str, result):
+            raise AssertionError("complete_restore_run should not be called")
+
+        def fail_restore_run(self, identity: AgentIdentity, restore_run_id_raw: str, job_id_raw: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def submit_audit_event(self, identity: AgentIdentity, **payload):
+            self.audit_events.append(payload)
+            return {"status": "ok"}
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class ExplodingRestoreExecutor:
+        def restore_as_new_deployment(self, context):
+            raise RuntimeError("fb_agent_secret restore exploded")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        restore_executor=ExplodingRestoreExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.failures == ["[redacted-token] restore exploded"]
+    assert [event["event_type"] for event in client.audit_events] == [
+        "agent.job.polled",
+        "agent.job.started",
+        "agent.restore.started",
+        "agent.restore.failed",
+        "agent.job.failed",
+    ]
+    assert all(event["correlation_id"] == "corr-restore-1" for event in client.audit_events)
+
+
+def test_audit_submission_failure_does_not_crash_job_processing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("WARNING")
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.completed: list[dict[str, object]] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(id="job-1", type="agent.ping", correlation_id="corr-job-1", payload={})
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            self.completed.append(result)
+            return {"status": "succeeded"}
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def submit_audit_event(self, identity: AgentIdentity, **payload):
+            raise httpx.ConnectError("audit api unavailable")
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+    )
+
+    job = runner.poll_and_process(_identity())
+
+    assert job is not None
+    assert client.completed == [{"message": "pong"}]
+    assert "Audit event submission failed" in caplog.text
 
 
 def test_self_check_returns_safe_fields_without_token() -> None:

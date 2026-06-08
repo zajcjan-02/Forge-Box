@@ -146,6 +146,32 @@ def test_app_template_deploy_endpoint_creates_deployment_and_job(
     assert "image" not in response.text
 
 
+def test_app_template_deploy_endpoint_propagates_request_correlation_id(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session)
+
+    create_response = client.post(
+        "/api/v1/app-templates/whoami/deploy",
+        headers={"X-Correlation-ID": "template-correlation-123"},
+        json={
+            "agent_id": str(agent.id),
+            "deployment_name": "whoami-correlation-demo",
+        },
+    )
+    poll_response = client.post(
+        "/api/v1/agents/jobs/poll",
+        json={"agent_id": str(agent.id), "agent_token": token},
+    )
+
+    assert create_response.status_code == 201
+    assert create_response.json()["job"]["correlation_id"] == "template-correlation-123"
+    assert poll_response.status_code == 200
+    assert poll_response.json()["job"]["id"] == create_response.json()["job"]["id"]
+    assert poll_response.json()["job"]["correlation_id"] == "template-correlation-123"
+
+
 def test_parameterized_template_deploy_endpoint_creates_safe_job_and_redacts_internal_bindings(
     client: TestClient,
     db_session: Session,

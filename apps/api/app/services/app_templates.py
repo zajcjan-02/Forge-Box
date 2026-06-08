@@ -123,6 +123,7 @@ def create_template_deployment_job(
     deployment_name: str,
     parameters: dict[str, Any] | None = None,
     secrets: dict[str, Any] | None = None,
+    correlation_id: str | None = None,
 ):
     template, validated_parameters, validated_secrets = validate_template_deploy_request(
         db,
@@ -185,6 +186,7 @@ def create_template_deployment_job(
         job_type=JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE,
         payload=payload,
         deployment_id=deployment.id,
+        correlation_id=correlation_id,
     )
     add_deployment_event(
         db,

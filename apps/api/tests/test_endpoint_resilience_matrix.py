@@ -144,6 +144,17 @@ def _assert_audit_event_read(expected_event_type: str | None = None) -> Response
     return _assert
 
 
+def _assert_agent_audit_event_read(expected_event_type: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert body["event_type"] == expected_event_type
+        assert body["actor_type"] == "agent"
+        assert isinstance(body["metadata"], dict)
+
+    return _assert
+
+
 def _assert_list_response(min_length: int | None = None, exact_length: int | None = None) -> ResponseAsserter:
     def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
         body = response.json()
@@ -248,6 +259,7 @@ def _assert_job_poll_has_job(_: MatrixContext, response: Response, __: PreparedR
     assert isinstance(body["job"], dict)
     assert UUID(body["job"]["id"])
     assert "type" in body["job"]
+    assert "correlation_id" in body["job"]
     assert isinstance(body["job"]["payload"], dict)
 
 
@@ -3009,6 +3021,136 @@ def _agent_job_specs() -> list[EndpointSpec]:
                         _request(
                             f"/api/v1/agents/jobs/{agent_job[1]['id']}/reject",
                             json={"agent_id": str(agent_job[0].id), "agent_token": agent_job[0].token},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _agent_audit_event_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/audit-events",
+            cases=[
+                EndpointCase(
+                    "job_started",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/audit-events",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "event_type": "agent.job.started",
+                                "resource_type": "job",
+                                "resource_id": "job-123",
+                                "outcome": "success",
+                                "severity": "info",
+                                "correlation_id": "matrix-agent-audit-1",
+                                "message": "Agent started a control-plane job.",
+                                "metadata": {"plain": "ok"},
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_audit_event_read("agent.job.started"),
+                ),
+                EndpointCase(
+                    "runtime_failed_redacted",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/audit-events",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "event_type": "agent.runtime.action_failed",
+                                "resource_type": "deployment",
+                                "resource_id": "deployment-123",
+                                "outcome": "failure",
+                                "severity": "error",
+                                "correlation_id": "matrix-agent-audit-2",
+                                "message": "Agent runtime action failed.",
+                                "metadata": {
+                                    "join_token": "fb_join_matrix_secret",
+                                    "plain": "ok",
+                                },
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_audit_event_read("agent.runtime.action_failed"),
+                ),
+                EndpointCase(
+                    "backup_completed",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/audit-events",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "event_type": "agent.backup.completed",
+                                "resource_type": "backup_run",
+                                "resource_id": "backup-run-123",
+                                "outcome": "success",
+                                "severity": "info",
+                                "correlation_id": "matrix-agent-audit-3",
+                                "message": "Agent completed a backup run.",
+                                "metadata": {"artifact_name": "backup.tar.gz"},
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_audit_event_read("agent.backup.completed"),
+                ),
+                EndpointCase(
+                    "missing_message",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/audit-events",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "event_type": "agent.job.started",
+                                "resource_type": "job",
+                                "resource_id": "job-123",
+                                "outcome": "success",
+                                "metadata": {},
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "client_actor_type_forbidden",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/audit-events",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "event_type": "agent.job.started",
+                                "resource_type": "job",
+                                "resource_id": "job-123",
+                                "outcome": "success",
+                                "message": "Agent started a control-plane job.",
+                                "metadata": {},
+                                "actor_type": "user",
+                            },
                         ),
                     )[1],
                     _assert_bad_request,
@@ -7924,6 +8066,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_registration_specs(),
     *_agent_mutation_specs(),
     *_agent_job_specs(),
+    *_agent_audit_event_specs(),
     *_agent_backup_specs(),
     *_agent_restore_specs(),
     *_agent_deployment_specs(),

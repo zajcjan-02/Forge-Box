@@ -209,6 +209,15 @@ ENDPOINT_PERMISSIONS: tuple[EndpointPermission, ...] = (
         notes="Requires agent token validation.",
     ),
     _endpoint(
+        "POST",
+        "/api/v1/agents/audit-events",
+        AUTH_CLASSIFICATION_AGENT,
+        ACCESS_TIER_NONE,
+        None,
+        "Accept redacted agent-side audit events.",
+        notes="Requires agent token validation and infers the actor from the authenticated agent.",
+    ),
+    _endpoint(
         "GET",
         "/api/v1/agents",
         AUTH_CLASSIFICATION_HUMAN,

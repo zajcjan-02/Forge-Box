@@ -3,6 +3,20 @@ import json
 import pytest
 
 from forgebox_agent.audit import (
+    AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+    AUDIT_EVENT_AGENT_BACKUP_FAILED,
+    AUDIT_EVENT_AGENT_BACKUP_STARTED,
+    AUDIT_EVENT_AGENT_JOB_COMPLETED,
+    AUDIT_EVENT_AGENT_JOB_FAILED,
+    AUDIT_EVENT_AGENT_JOB_POLLED,
+    AUDIT_EVENT_AGENT_JOB_REJECTED,
+    AUDIT_EVENT_AGENT_JOB_STARTED,
+    AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+    AUDIT_EVENT_AGENT_RESTORE_FAILED,
+    AUDIT_EVENT_AGENT_RESTORE_STARTED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
     AUDIT_CORRELATION_ID_HEADER,
     AUDIT_METADATA_MAX_BYTES,
     AUDIT_REQUEST_ID_HEADER,
@@ -12,6 +26,40 @@ from forgebox_agent.audit import (
     sanitize_request_id,
     validate_audit_metadata,
 )
+
+
+def test_agent_audit_event_constants_cover_stage15c_minimum_set() -> None:
+    assert {
+        AUDIT_EVENT_AGENT_JOB_POLLED,
+        AUDIT_EVENT_AGENT_JOB_STARTED,
+        AUDIT_EVENT_AGENT_JOB_COMPLETED,
+        AUDIT_EVENT_AGENT_JOB_FAILED,
+        AUDIT_EVENT_AGENT_JOB_REJECTED,
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+        AUDIT_EVENT_AGENT_BACKUP_STARTED,
+        AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+        AUDIT_EVENT_AGENT_BACKUP_FAILED,
+        AUDIT_EVENT_AGENT_RESTORE_STARTED,
+        AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+        AUDIT_EVENT_AGENT_RESTORE_FAILED,
+    } == {
+        "agent.job.polled",
+        "agent.job.started",
+        "agent.job.completed",
+        "agent.job.failed",
+        "agent.job.rejected",
+        "agent.runtime.action_started",
+        "agent.runtime.action_completed",
+        "agent.runtime.action_failed",
+        "agent.backup.started",
+        "agent.backup.completed",
+        "agent.backup.failed",
+        "agent.restore.started",
+        "agent.restore.completed",
+        "agent.restore.failed",
+    }
 
 
 def test_agent_audit_redaction_redacts_nested_tokens_and_secret_keys() -> None:

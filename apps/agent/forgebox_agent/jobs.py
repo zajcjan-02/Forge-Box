@@ -1,10 +1,37 @@
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 from typing import Protocol
 
 from pydantic import BaseModel, Field
 
+from forgebox_agent.audit import (
+    AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+    AUDIT_EVENT_AGENT_BACKUP_FAILED,
+    AUDIT_EVENT_AGENT_BACKUP_STARTED,
+    AUDIT_EVENT_AGENT_JOB_COMPLETED,
+    AUDIT_EVENT_AGENT_JOB_FAILED,
+    AUDIT_EVENT_AGENT_JOB_POLLED,
+    AUDIT_EVENT_AGENT_JOB_REJECTED,
+    AUDIT_EVENT_AGENT_JOB_STARTED,
+    AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+    AUDIT_EVENT_AGENT_RESTORE_FAILED,
+    AUDIT_EVENT_AGENT_RESTORE_STARTED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
+    AUDIT_OUTCOME_FAILURE,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_OUTCOME_VALIDATION_ERROR,
+    AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+    AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+    AUDIT_RESOURCE_TYPE_JOB,
+    AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+    AUDIT_RESOURCE_TYPE_SYSTEM,
+    AUDIT_SEVERITY_ERROR,
+    AUDIT_SEVERITY_INFO,
+    AUDIT_SEVERITY_WARNING,
+)
 from forgebox_agent.backup import (
     BackupExecutor,
     BackupArtifactResult,
@@ -66,6 +93,7 @@ class RuntimeJobExecutionError(RuntimeError):
 class AgentJob(BaseModel):
     id: str
     type: str
+    correlation_id: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -149,6 +177,19 @@ class AgentJobClient(Protocol):
         job_id: str,
         reason: str,
     ) -> dict[str, Any]: ...
+    def submit_audit_event(
+        self,
+        identity: AgentIdentity,
+        *,
+        event_type: str,
+        resource_type: str,
+        resource_id: str | None = None,
+        outcome: str,
+        severity: str = "info",
+        correlation_id: str | None = None,
+        message: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
     def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot) -> dict[str, Any]: ...
     def get_system_info(self) -> dict[str, Any]: ...
 
@@ -179,10 +220,32 @@ class AgentJobRunner:
         job = self.client.poll_job(identity)
         if job is None:
             return None
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_JOB_POLLED,
+            resource_type=AUDIT_RESOURCE_TYPE_JOB,
+            resource_id=job.id,
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent polled a control-plane job.",
+            metadata=self._job_audit_metadata(job),
+        )
 
         if job.type not in SUPPORTED_JOB_TYPES:
             self.logger.warning("Rejecting unsupported job type %s", job.type)
             self.client.reject_job(identity, job.id, "unsupported job type")
+            self._submit_audit_event_safely(
+                identity,
+                event_type=AUDIT_EVENT_AGENT_JOB_REJECTED,
+                resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                resource_id=job.id,
+                outcome=AUDIT_OUTCOME_VALIDATION_ERROR,
+                severity=AUDIT_SEVERITY_WARNING,
+                correlation_id=job.correlation_id,
+                message="Agent rejected an unsupported control-plane job.",
+                metadata=self._job_audit_metadata(job, reason="unsupported job type"),
+            )
             return job
 
         try:
@@ -191,6 +254,17 @@ class AgentJobRunner:
             safe_reason = sanitize_text(str(exc))
             self.logger.warning("Rejecting invalid job %s: %s", job.id, safe_reason)
             self.client.reject_job(identity, job.id, safe_reason)
+            self._submit_audit_event_safely(
+                identity,
+                event_type=AUDIT_EVENT_AGENT_JOB_REJECTED,
+                resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                resource_id=job.id,
+                outcome=AUDIT_OUTCOME_VALIDATION_ERROR,
+                severity=AUDIT_SEVERITY_WARNING,
+                correlation_id=job.correlation_id,
+                message="Agent rejected an invalid control-plane job.",
+                metadata=self._job_audit_metadata(job, reason=safe_reason),
+            )
             return job
 
         backup_run_job = None
@@ -205,6 +279,17 @@ class AgentJobRunner:
             restore_run_job = RestoreCreateRunJobPayload.model_validate(job.payload)
 
         self.client.start_job(identity, job.id)
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_JOB_STARTED,
+            resource_type=AUDIT_RESOURCE_TYPE_JOB,
+            resource_id=job.id,
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent started a control-plane job.",
+            metadata=self._job_audit_metadata(job),
+        )
         self.client.append_job_log(identity, job.id, "info", f"Executing {job.type}")
 
         try:
@@ -216,11 +301,33 @@ class AgentJobRunner:
                     job.id,
                     result,
                 )
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_JOB_COMPLETED,
+                    resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                    resource_id=job.id,
+                    outcome=AUDIT_OUTCOME_SUCCESS,
+                    severity=AUDIT_SEVERITY_INFO,
+                    correlation_id=job.correlation_id,
+                    message="Agent completed a control-plane job.",
+                    metadata=self._job_audit_metadata(job),
+                )
                 return job
 
             if backup_verify_job is not None:
                 result = self._execute_backup_verification_job(identity, job, backup_verify_job)
                 self.client.complete_job(identity, job.id, result)
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_JOB_COMPLETED,
+                    resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                    resource_id=job.id,
+                    outcome=AUDIT_OUTCOME_SUCCESS,
+                    severity=AUDIT_SEVERITY_INFO,
+                    correlation_id=job.correlation_id,
+                    message="Agent completed a control-plane job.",
+                    metadata=self._job_audit_metadata(job),
+                )
                 return job
 
             if restore_run_job is not None:
@@ -232,6 +339,17 @@ class AgentJobRunner:
                     str(restore_run_job.restore_run_id),
                     job.id,
                     result,
+                )
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_JOB_COMPLETED,
+                    resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                    resource_id=job.id,
+                    outcome=AUDIT_OUTCOME_SUCCESS,
+                    severity=AUDIT_SEVERITY_INFO,
+                    correlation_id=job.correlation_id,
+                    message="Agent completed a control-plane job.",
+                    metadata=self._job_audit_metadata(job),
                 )
                 return job
 
@@ -251,6 +369,22 @@ class AgentJobRunner:
                     job.id,
                     safe_error,
                 )
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_BACKUP_FAILED,
+                    resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+                    resource_id=str(backup_run_job.backup_run_id),
+                    outcome=AUDIT_OUTCOME_FAILURE,
+                    severity=AUDIT_SEVERITY_ERROR,
+                    correlation_id=job.correlation_id,
+                    message="Agent failed a backup run.",
+                    metadata=self._backup_audit_metadata(
+                        job,
+                        backup_run_job,
+                        operation="create",
+                        error_message=safe_error,
+                    ),
+                )
             elif restore_run_job is not None:
                 self.client.fail_restore_run(
                     identity,
@@ -258,14 +392,67 @@ class AgentJobRunner:
                     job.id,
                     safe_error,
                 )
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_RESTORE_FAILED,
+                    resource_type=AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+                    resource_id=str(restore_run_job.restore_run_id),
+                    outcome=AUDIT_OUTCOME_FAILURE,
+                    severity=AUDIT_SEVERITY_ERROR,
+                    correlation_id=job.correlation_id,
+                    message="Agent failed a restore run.",
+                    metadata=self._restore_audit_metadata(
+                        job,
+                        restore_run_job,
+                        error_message=safe_error,
+                    ),
+                )
             elif backup_verify_job is not None:
                 self.client.fail_job(identity, job.id, safe_error)
+                self._submit_audit_event_safely(
+                    identity,
+                    event_type=AUDIT_EVENT_AGENT_BACKUP_FAILED,
+                    resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+                    resource_id=str(backup_verify_job.backup_run_id),
+                    outcome=AUDIT_OUTCOME_FAILURE,
+                    severity=AUDIT_SEVERITY_ERROR,
+                    correlation_id=job.correlation_id,
+                    message="Agent failed backup verification.",
+                    metadata=self._backup_audit_metadata(
+                        job,
+                        backup_verify_job,
+                        operation="verify",
+                        error_message=safe_error,
+                    ),
+                )
             else:
                 self.client.fail_job(identity, job.id, safe_error)
+            self._submit_audit_event_safely(
+                identity,
+                event_type=AUDIT_EVENT_AGENT_JOB_FAILED,
+                resource_type=AUDIT_RESOURCE_TYPE_JOB,
+                resource_id=job.id,
+                outcome=AUDIT_OUTCOME_FAILURE,
+                severity=AUDIT_SEVERITY_ERROR,
+                correlation_id=job.correlation_id,
+                message="Agent failed a control-plane job.",
+                metadata=self._job_audit_metadata(job, error_message=safe_error),
+            )
             self.logger.warning("Job %s failed: %s", job.id, safe_error)
             return job
 
         self.client.complete_job(identity, job.id, result)
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_JOB_COMPLETED,
+            resource_type=AUDIT_RESOURCE_TYPE_JOB,
+            resource_id=job.id,
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent completed a control-plane job.",
+            metadata=self._job_audit_metadata(job),
+        )
         return job
 
     def _execute_job(self, identity: AgentIdentity, job: AgentJob) -> dict[str, Any]:
@@ -298,11 +485,21 @@ class AgentJobRunner:
             )
             return capabilities
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP:
-            return self._execute_runtime_action(identity, job, self.runtime_adapter.deploy_smoke_app())
+            return self._execute_runtime_action(
+                identity,
+                job,
+                action_name="deploy_smoke_app",
+                operation=self.runtime_adapter.deploy_smoke_app,
+            )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_TEMPLATE:
             return self._execute_template_deploy_job(identity, job)
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS:
-            return self._execute_runtime_action(identity, job, self.runtime_adapter.list_deployments())
+            return self._execute_runtime_action(
+                identity,
+                job,
+                action_name="list_deployments",
+                operation=self.runtime_adapter.list_deployments,
+            )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REFRESH_DEPLOYMENT:
             deployment_name = str(job.payload["deployment_name"]).strip()
             template_id = str(job.payload["template_id"]).strip() if "template_id" in job.payload else None
@@ -310,7 +507,8 @@ class AgentJobRunner:
             return self._execute_runtime_action(
                 identity,
                 job,
-                self.runtime_adapter.refresh_deployment(deployment_name, template_id),
+                action_name="refresh_deployment",
+                operation=lambda: self.runtime_adapter.refresh_deployment(deployment_name, template_id),
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_START_DEPLOYMENT:
             deployment_name = str(job.payload["deployment_name"]).strip()
@@ -319,7 +517,8 @@ class AgentJobRunner:
             return self._execute_runtime_action(
                 identity,
                 job,
-                self.runtime_adapter.start_deployment(deployment_name, template_id),
+                action_name="start_deployment",
+                operation=lambda: self.runtime_adapter.start_deployment(deployment_name, template_id),
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_DEPLOYMENT:
             deployment_name = str(job.payload["deployment_name"]).strip()
@@ -328,7 +527,8 @@ class AgentJobRunner:
             return self._execute_runtime_action(
                 identity,
                 job,
-                self.runtime_adapter.stop_deployment(deployment_name, template_id),
+                action_name="stop_deployment",
+                operation=lambda: self.runtime_adapter.stop_deployment(deployment_name, template_id),
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_RESTART_DEPLOYMENT:
             deployment_name = str(job.payload["deployment_name"]).strip()
@@ -337,7 +537,8 @@ class AgentJobRunner:
             return self._execute_runtime_action(
                 identity,
                 job,
-                self.runtime_adapter.restart_deployment(deployment_name, template_id),
+                action_name="restart_deployment",
+                operation=lambda: self.runtime_adapter.restart_deployment(deployment_name, template_id),
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_DEPLOYMENT:
             deployment_name = str(job.payload["deployment_name"]).strip()
@@ -346,22 +547,65 @@ class AgentJobRunner:
             return self._execute_runtime_action(
                 identity,
                 job,
-                self.runtime_adapter.remove_deployment(deployment_name, template_id),
+                action_name="remove_deployment",
+                operation=lambda: self.runtime_adapter.remove_deployment(deployment_name, template_id),
             )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP:
-            return self._execute_runtime_action(identity, job, self.runtime_adapter.stop_smoke_app())
+            return self._execute_runtime_action(
+                identity,
+                job,
+                action_name="stop_smoke_app",
+                operation=self.runtime_adapter.stop_smoke_app,
+            )
         if job.type == JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP:
-            return self._execute_runtime_action(identity, job, self.runtime_adapter.remove_smoke_app())
+            return self._execute_runtime_action(
+                identity,
+                job,
+                action_name="remove_smoke_app",
+                operation=self.runtime_adapter.remove_smoke_app,
+            )
         raise ValueError(f"Unsupported job type: {job.type}")
 
     def _execute_runtime_action(
         self,
         identity: AgentIdentity,
         job: AgentJob,
-        result: RuntimeActionResult,
         *,
+        action_name: str,
+        operation: Callable[[], RuntimeActionResult],
         secret_values: Sequence[str] | None = None,
     ) -> dict[str, Any]:
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
+            resource_type=self._runtime_action_resource_type(job),
+            resource_id=self._runtime_action_resource_id(job),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent started a runtime action.",
+            metadata=self._runtime_action_audit_metadata(job, action_name=action_name),
+        )
+        try:
+            result = operation()
+        except Exception as exc:
+            safe_error = self._sanitize_runtime_text(str(exc), secret_values)
+            self._submit_audit_event_safely(
+                identity,
+                event_type=AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+                resource_type=self._runtime_action_resource_type(job),
+                resource_id=self._runtime_action_resource_id(job),
+                outcome=AUDIT_OUTCOME_FAILURE,
+                severity=AUDIT_SEVERITY_ERROR,
+                correlation_id=job.correlation_id,
+                message="Agent runtime action failed before completion.",
+                metadata=self._runtime_action_audit_metadata(
+                    job,
+                    action_name=action_name,
+                    error_message=safe_error,
+                ),
+            )
+            raise RuntimeJobExecutionError(safe_error) from exc
         for message in result.log_messages:
             self.client.append_job_log(
                 identity,
@@ -370,13 +614,46 @@ class AgentJobRunner:
                 self._sanitize_runtime_text(message, secret_values),
             )
         if not result.success:
-            raise RuntimeJobExecutionError(self._sanitize_runtime_text(result.message, secret_values))
+            safe_error = self._sanitize_runtime_text(result.message, secret_values)
+            self._submit_audit_event_safely(
+                identity,
+                event_type=AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+                resource_type=self._runtime_action_resource_type(job),
+                resource_id=self._runtime_action_resource_id(job),
+                outcome=AUDIT_OUTCOME_FAILURE,
+                severity=AUDIT_SEVERITY_ERROR,
+                correlation_id=job.correlation_id,
+                message="Agent runtime action reported failure.",
+                metadata=self._runtime_action_audit_metadata(
+                    job,
+                    action_name=action_name,
+                    error_message=safe_error,
+                ),
+            )
+            raise RuntimeJobExecutionError(safe_error)
 
         sanitized_result = redact_known_secret_values_in_value(
             result.model_dump(mode="json", exclude={"log_messages"}, exclude_none=True),
             secret_values,
         )
-        return sanitize_json_mapping(sanitized_result)
+        sanitized_mapping = sanitize_json_mapping(sanitized_result)
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+            resource_type=self._runtime_action_resource_type(job),
+            resource_id=self._runtime_action_resource_id(job),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent completed a runtime action.",
+            metadata=self._runtime_action_audit_metadata(
+                job,
+                action_name=action_name,
+                runtime=str(sanitized_mapping.get("runtime", "")) or None,
+                status=str(sanitized_mapping.get("status", "")) or None,
+            ),
+        )
+        return sanitized_mapping
 
     def _execute_backup_action(
         self,
@@ -413,6 +690,17 @@ class AgentJobRunner:
         if self.deployment_backup_executor is None:
             raise RuntimeJobExecutionError("Backup execution is not configured on this agent.")
 
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_BACKUP_STARTED,
+            resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+            resource_id=str(payload.backup_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent started a backup run.",
+            metadata=self._backup_audit_metadata(job, payload, operation="create"),
+        )
         self.client.append_job_log(
             identity,
             job.id,
@@ -431,6 +719,17 @@ class AgentJobRunner:
         result = self.deployment_backup_executor.create_deployment_backup(context)
         for message in result.log_messages:
             self.client.append_job_log(identity, job.id, "info", sanitize_text(message))
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+            resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+            resource_id=str(payload.backup_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent completed a backup run.",
+            metadata=self._backup_audit_metadata(job, payload, operation="create"),
+        )
         return result
 
     @staticmethod
@@ -457,6 +756,17 @@ class AgentJobRunner:
         if self.deployment_backup_executor is None:
             raise RuntimeJobExecutionError("Backup verification is not configured on this agent.")
 
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_BACKUP_STARTED,
+            resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+            resource_id=str(payload.backup_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent started backup verification.",
+            metadata=self._backup_audit_metadata(job, payload, operation="verify"),
+        )
         self.client.append_job_log(
             identity,
             job.id,
@@ -473,7 +783,19 @@ class AgentJobRunner:
         )
 
         result = self.deployment_backup_executor.verify_deployment_backup(context)
-        return self._execute_backup_action(identity, job, result)
+        execution_result = self._execute_backup_action(identity, job, result)
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+            resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+            resource_id=str(payload.backup_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent completed backup verification.",
+            metadata=self._backup_audit_metadata(job, payload, operation="verify"),
+        )
+        return execution_result
 
     def _execute_restore_run_job(
         self,
@@ -481,6 +803,17 @@ class AgentJobRunner:
         job: AgentJob,
         payload: RestoreCreateRunJobPayload,
     ) -> RestoreResult:
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_RESTORE_STARTED,
+            resource_type=AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+            resource_id=str(payload.restore_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent started a restore run.",
+            metadata=self._restore_audit_metadata(job, payload),
+        )
         self.client.append_job_log(
             identity,
             job.id,
@@ -496,7 +829,19 @@ class AgentJobRunner:
             f"Restoring backup {payload.backup_run_id} as new deployment {payload.new_deployment_name}",
         )
         result = self.restore_executor.restore_as_new_deployment(context)
-        return self._execute_restore_action(identity, job, result)
+        restored_result = self._execute_restore_action(identity, job, result)
+        self._submit_audit_event_safely(
+            identity,
+            event_type=AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+            resource_type=AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+            resource_id=str(payload.restore_run_id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            severity=AUDIT_SEVERITY_INFO,
+            correlation_id=job.correlation_id,
+            message="Agent completed a restore run.",
+            metadata=self._restore_audit_metadata(job, payload),
+        )
+        return restored_result
 
     def _execute_template_deploy_job(
         self,
@@ -522,22 +867,16 @@ class AgentJobRunner:
         )
 
         secret_values = tuple(context.secrets.values())
-        try:
-            result = self.runtime_adapter.deploy_template(
+        return self._execute_runtime_action(
+            identity,
+            job,
+            action_name="deploy_template",
+            operation=lambda: self.runtime_adapter.deploy_template(
                 context.template_id,
                 context.deployment_name,
                 parameters=context.parameters,
                 secrets=context.secrets,
-            )
-        except Exception as exc:
-            raise RuntimeJobExecutionError(
-                self._sanitize_runtime_text(str(exc), secret_values)
-            ) from exc
-
-        return self._execute_runtime_action(
-            identity,
-            job,
-            result,
+            ),
             secret_values=secret_values,
         )
 
@@ -579,6 +918,130 @@ class AgentJobRunner:
     @staticmethod
     def _sanitize_runtime_text(value: str, secret_values: Sequence[str] | None) -> str:
         return sanitize_text(redact_known_secret_values(value, secret_values))
+
+    def _submit_audit_event_safely(
+        self,
+        identity: AgentIdentity,
+        *,
+        event_type: str,
+        resource_type: str,
+        resource_id: str | None,
+        outcome: str,
+        severity: str,
+        correlation_id: str | None,
+        message: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        submit_audit_event = getattr(self.client, "submit_audit_event", None)
+        if not callable(submit_audit_event):
+            return
+        try:
+            submit_audit_event(
+                identity,
+                event_type=event_type,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                outcome=outcome,
+                severity=severity,
+                correlation_id=correlation_id,
+                message=message,
+                metadata=metadata,
+            )
+        except Exception as exc:
+            self.logger.warning(
+                "Audit event submission failed for event_type=%s resource_id=%s: %s",
+                event_type,
+                resource_id or "",
+                sanitize_text(str(exc)),
+            )
+
+    @staticmethod
+    def _job_audit_metadata(
+        job: AgentJob,
+        *,
+        reason: str | None = None,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        metadata: dict[str, Any] = {"job_type": job.type}
+        deployment_id = job.payload.get("deployment_id")
+        if isinstance(deployment_id, str) and deployment_id.strip():
+            metadata["deployment_id"] = deployment_id.strip()
+        if reason is not None:
+            metadata["reason"] = reason
+        if error_message is not None:
+            metadata["error_message"] = error_message
+        return metadata
+
+    @staticmethod
+    def _runtime_action_resource_type(job: AgentJob) -> str:
+        deployment_id = job.payload.get("deployment_id")
+        if isinstance(deployment_id, str) and deployment_id.strip():
+            return AUDIT_RESOURCE_TYPE_DEPLOYMENT
+        return AUDIT_RESOURCE_TYPE_SYSTEM
+
+    @staticmethod
+    def _runtime_action_resource_id(job: AgentJob) -> str | None:
+        deployment_id = job.payload.get("deployment_id")
+        if isinstance(deployment_id, str) and deployment_id.strip():
+            return deployment_id.strip()
+        return None
+
+    def _runtime_action_audit_metadata(
+        self,
+        job: AgentJob,
+        *,
+        action_name: str,
+        runtime: str | None = None,
+        status: str | None = None,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        metadata = self._job_audit_metadata(job)
+        metadata["action"] = action_name
+        deployment_name = job.payload.get("deployment_name")
+        if isinstance(deployment_name, str) and deployment_name.strip():
+            metadata["deployment_name"] = deployment_name.strip()
+        template_id = job.payload.get("template_id")
+        if isinstance(template_id, str) and template_id.strip():
+            metadata["template_id"] = template_id.strip()
+        if runtime is not None:
+            metadata["runtime"] = runtime
+        if status is not None:
+            metadata["status"] = status
+        if error_message is not None:
+            metadata["error_message"] = error_message
+        return metadata
+
+    def _backup_audit_metadata(
+        self,
+        job: AgentJob,
+        payload: BackupCreateRunJobPayload | BackupVerifyRunJobPayload,
+        *,
+        operation: str,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        metadata = self._job_audit_metadata(job)
+        metadata["operation"] = operation
+        metadata["backup_run_id"] = str(payload.backup_run_id)
+        metadata["policy_id"] = str(payload.policy_id)
+        metadata["deployment_id"] = str(payload.deployment_id)
+        if error_message is not None:
+            metadata["error_message"] = error_message
+        return metadata
+
+    def _restore_audit_metadata(
+        self,
+        job: AgentJob,
+        payload: RestoreCreateRunJobPayload,
+        *,
+        error_message: str | None = None,
+    ) -> dict[str, Any]:
+        metadata = self._job_audit_metadata(job)
+        metadata["restore_run_id"] = str(payload.restore_run_id)
+        metadata["backup_run_id"] = str(payload.backup_run_id)
+        metadata["new_deployment_name"] = payload.new_deployment_name
+        if error_message is not None:
+            metadata["error_message"] = error_message
+        return metadata
 
     def _run_self_check(self, identity: AgentIdentity) -> dict[str, bool]:
         api_reachable = False

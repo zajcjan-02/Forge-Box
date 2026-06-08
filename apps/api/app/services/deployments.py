@@ -301,6 +301,7 @@ def create_runtime_job_for_agent(
     agent_id: UUID,
     job_type: str,
     deployment_id: UUID | None = None,
+    correlation_id: str | None = None,
 ) -> Job:
     deployment = None
     agent = _get_agent_with_node(db, agent_id)
@@ -317,6 +318,7 @@ def create_runtime_job_for_agent(
         job_type=job_type,
         payload={},
         deployment_id=deployment_id,
+        correlation_id=correlation_id,
     )
     if deployment is not None:
         add_deployment_event(
@@ -331,26 +333,57 @@ def create_runtime_job_for_agent(
     return job
 
 
-def queue_runtime_inspect_job(db: Session, agent_id: UUID) -> Job:
-    return create_runtime_job_for_agent(db, agent_id, JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT)
+def queue_runtime_inspect_job(
+    db: Session,
+    agent_id: UUID,
+    *,
+    correlation_id: str | None = None,
+) -> Job:
+    return create_runtime_job_for_agent(
+        db,
+        agent_id,
+        JOB_TYPE_RUNTIME_CAPABILITIES_INSPECT,
+        correlation_id=correlation_id,
+    )
 
 
-def queue_smoke_app_deploy_job(db: Session, agent_id: UUID) -> tuple[Deployment, Job]:
+def queue_smoke_app_deploy_job(
+    db: Session,
+    agent_id: UUID,
+    *,
+    correlation_id: str | None = None,
+) -> tuple[Deployment, Job]:
     deployment = create_pending_smoke_deployment(db, agent_id)
     job = create_runtime_job_for_agent(
         db,
         agent_id,
         JOB_TYPE_RUNTIME_COMPOSE_DEPLOY_SMOKE_APP,
         deployment.id,
+        correlation_id=correlation_id,
     )
     return _get_deployment_or_raise(db, deployment.id), job
 
 
-def queue_smoke_app_list_job(db: Session, agent_id: UUID) -> Job:
-    return create_runtime_job_for_agent(db, agent_id, JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS)
+def queue_smoke_app_list_job(
+    db: Session,
+    agent_id: UUID,
+    *,
+    correlation_id: str | None = None,
+) -> Job:
+    return create_runtime_job_for_agent(
+        db,
+        agent_id,
+        JOB_TYPE_RUNTIME_COMPOSE_LIST_DEPLOYMENTS,
+        correlation_id=correlation_id,
+    )
 
 
-def queue_smoke_app_stop_job(db: Session, agent_id: UUID) -> tuple[Deployment, Job]:
+def queue_smoke_app_stop_job(
+    db: Session,
+    agent_id: UUID,
+    *,
+    correlation_id: str | None = None,
+) -> tuple[Deployment, Job]:
     deployment = _get_smoke_deployment_for_agent(
         db,
         agent_id,
@@ -364,11 +397,17 @@ def queue_smoke_app_stop_job(db: Session, agent_id: UUID) -> tuple[Deployment, J
         agent_id,
         JOB_TYPE_RUNTIME_COMPOSE_STOP_SMOKE_APP,
         deployment.id,
+        correlation_id=correlation_id,
     )
     return _get_deployment_or_raise(db, deployment.id), job
 
 
-def queue_smoke_app_remove_job(db: Session, agent_id: UUID) -> tuple[Deployment, Job]:
+def queue_smoke_app_remove_job(
+    db: Session,
+    agent_id: UUID,
+    *,
+    correlation_id: str | None = None,
+) -> tuple[Deployment, Job]:
     deployment = _get_smoke_deployment_for_agent(
         db,
         agent_id,
@@ -388,6 +427,7 @@ def queue_smoke_app_remove_job(db: Session, agent_id: UUID) -> tuple[Deployment,
         agent_id,
         JOB_TYPE_RUNTIME_COMPOSE_REMOVE_SMOKE_APP,
         deployment.id,
+        correlation_id=correlation_id,
     )
     return _get_deployment_or_raise(db, deployment.id), job
 
@@ -396,6 +436,8 @@ def create_deployment_lifecycle_job(
     db: Session,
     deployment_id: UUID,
     action: str,
+    *,
+    correlation_id: str | None = None,
 ) -> tuple[Deployment, Job]:
     deployment = _get_deployment_or_raise(db, deployment_id)
     _get_agent_with_node(db, deployment.agent_id)
@@ -407,6 +449,7 @@ def create_deployment_lifecycle_job(
         job_type=_resolve_lifecycle_job_type(action),
         payload=_build_lifecycle_job_payload(deployment),
         deployment_id=deployment.id,
+        correlation_id=correlation_id,
     )
     deployment = _mark_lifecycle_action_requested(db, deployment.id, action)
     add_deployment_event(

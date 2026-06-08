@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.audit.contracts import sanitize_correlation_id
 from app.core.security import sanitize_json_mapping
 from app.models.agent import Agent
 from app.models.deployment import Deployment
@@ -138,9 +139,14 @@ def create_job(
     payload: dict[str, Any],
     deployment_id: UUID | None = None,
     created_by: str | None = None,
+    correlation_id: str | None = None,
 ) -> Job:
     validate_job_type(job_type)
     validate_job_payload(job_type, payload)
+    try:
+        normalized_correlation_id = sanitize_correlation_id(correlation_id)
+    except ValueError as exc:
+        raise JobValidationError(str(exc)) from exc
 
     agent = _get_agent_with_node(db, agent_id)
     linked_deployment_id = _resolve_linked_deployment_id(
@@ -158,6 +164,7 @@ def create_job(
         deployment_id=linked_deployment_id,
         type=job_type,
         status=JOB_STATUS_QUEUED,
+        correlation_id=normalized_correlation_id,
         payload_json=payload,
         result_json=None,
         error_message=None,

@@ -49,6 +49,7 @@ def poll_next_job_endpoint(
         job={
             "id": job.id,
             "type": job.type,
+            "correlation_id": job.correlation_id,
             "payload": job.payload_json,
         }
     )

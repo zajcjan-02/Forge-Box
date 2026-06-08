@@ -285,6 +285,7 @@ def test_poll_job_uses_identity_and_parses_the_allowlisted_payload() -> None:
                 "job": {
                     "id": "job-1",
                     "type": "agent.ping",
+                    "correlation_id": "corr-job-1",
                     "payload": {},
                 }
             },
@@ -309,7 +310,84 @@ def test_poll_job_uses_identity_and_parses_the_allowlisted_payload() -> None:
         "agent_id": "11111111-1111-1111-1111-111111111111",
         "agent_token": "fb_agent_registered",
     }
-    assert job == AgentJob(id="job-1", type="agent.ping", payload={})
+    assert job == AgentJob(id="job-1", type="agent.ping", correlation_id="corr-job-1", payload={})
+
+
+def test_submit_audit_event_uses_agent_route_and_redacts_metadata() -> None:
+    observed: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observed["url"] = str(request.url)
+        observed["json"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            status_code=201,
+            json={
+                "id": "33333333-3333-3333-3333-333333333333",
+                "event_type": "agent.job.started",
+                "actor_type": "agent",
+                "actor_id": "11111111-1111-1111-1111-111111111111",
+                "actor_display": "simulated-agent",
+                "resource_type": "job",
+                "resource_id": "job-1",
+                "outcome": "success",
+                "severity": "info",
+                "correlation_id": "corr-job-1",
+                "request_id": "req-1",
+                "message": "Agent started a control-plane job.",
+                "metadata": {"join_token": "[REDACTED]", "plain": "ok"},
+                "ip_address": "127.0.0.1",
+                "user_agent": "python-httpx/test",
+                "created_at": "2026-06-09T12:00:00Z",
+            },
+        )
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+    identity = AgentIdentity(
+        agent_id="11111111-1111-1111-1111-111111111111",
+        node_id="22222222-2222-2222-2222-222222222222",
+        agent_token="fb_agent_registered",
+    )
+
+    payload = client.submit_audit_event(
+        identity,
+        event_type="agent.job.started",
+        resource_type="job",
+        resource_id="job-1",
+        outcome="success",
+        severity="info",
+        correlation_id="corr-job-1",
+        message="Agent started a control-plane job.",
+        metadata={
+            "join_token": "fb_join_secret",
+            "note": "started by fb_agent_registered_secret",
+            "plain": "ok",
+        },
+    )
+
+    assert observed["url"] == "http://api:8000/api/v1/agents/audit-events"
+    assert observed["json"] == {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "agent_token": "fb_agent_registered",
+        "event_type": "agent.job.started",
+        "resource_type": "job",
+        "resource_id": "job-1",
+        "outcome": "success",
+        "severity": "info",
+        "correlation_id": "corr-job-1",
+        "message": "Agent started a control-plane job.",
+        "metadata": {
+            "join_token": "[REDACTED]",
+            "note": "started by [redacted-token]",
+            "plain": "ok",
+        },
+    }
+    assert "fb_join_secret" not in json.dumps(observed["json"], sort_keys=True)
+    assert "fb_agent_registered_secret" not in json.dumps(observed["json"], sort_keys=True)
+    assert payload["actor_type"] == "agent"
 
 
 def test_job_complete_and_reject_requests_include_identity_and_body() -> None:

@@ -372,6 +372,7 @@ def create_manual_backup_run(
     db: Session,
     *,
     policy_id: UUID,
+    correlation_id: str | None = None,
 ) -> tuple[BackupRun, Job]:
     policy = _get_backup_policy_or_raise(db, policy_id)
     if not policy.enabled:
@@ -430,6 +431,7 @@ def create_manual_backup_run(
         job_type=JOB_TYPE_BACKUP_DEPLOYMENT_CREATE,
         payload=_build_backup_job_payload(run),
         deployment_id=deployment.id,
+        correlation_id=correlation_id,
     )
 
     persisted_run = _get_backup_run_or_raise(db, run.id)
@@ -455,6 +457,7 @@ def create_backup_verification_job(
     db: Session,
     *,
     run_id: UUID,
+    correlation_id: str | None = None,
 ) -> tuple[BackupRun, Job]:
     run = _get_backup_run_or_raise(db, run_id)
 
@@ -497,6 +500,7 @@ def create_backup_verification_job(
         job_type=JOB_TYPE_BACKUP_DEPLOYMENT_VERIFY,
         payload=_build_backup_job_payload(run),
         deployment_id=run.deployment_id,
+        correlation_id=correlation_id,
     )
 
     persisted_run = _get_backup_run_or_raise(db, run.id)

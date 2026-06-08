@@ -3,6 +3,12 @@ from typing import Any
 
 import httpx
 
+from forgebox_agent.audit import (
+    sanitize_audit_message,
+    sanitize_audit_reference,
+    sanitize_correlation_id,
+    validate_audit_metadata,
+)
 from forgebox_agent.backup import BackupArtifactResult, BackupExecutionContext
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.host_info import AgentHostInfo
@@ -110,6 +116,35 @@ class ForgeBoxAgentClient:
 
     def get_system_info(self) -> Mapping[str, Any]:
         return self._request_json("GET", "/api/v1/system/info")
+
+    def submit_audit_event(
+        self,
+        identity: AgentIdentity,
+        *,
+        event_type: str,
+        resource_type: str,
+        resource_id: str | None = None,
+        outcome: str,
+        severity: str = "info",
+        correlation_id: str | None = None,
+        message: str,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            "/api/v1/agents/audit-events",
+            json={
+                **self._agent_auth_payload(identity),
+                "event_type": event_type,
+                "resource_type": resource_type,
+                "resource_id": sanitize_audit_reference(resource_id, field_name="resource_id"),
+                "outcome": outcome,
+                "severity": severity,
+                "correlation_id": sanitize_correlation_id(correlation_id),
+                "message": sanitize_audit_message(message),
+                "metadata": validate_audit_metadata(metadata),
+            },
+        )
 
     def poll_job(self, identity: AgentIdentity) -> AgentJob | None:
         payload = self._request_json(

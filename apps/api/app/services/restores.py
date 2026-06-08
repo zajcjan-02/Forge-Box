@@ -524,6 +524,7 @@ def create_restore_run(
     target_agent_id: UUID,
     new_deployment_name: str,
     mode: str = RESTORE_MODE_RESTORE_AS_NEW_DEPLOYMENT,
+    correlation_id: str | None = None,
 ) -> tuple[RestoreRun, Job]:
     backup_run = _get_backup_run_or_raise(db, backup_run_id)
     _ensure_backup_run_is_restore_eligible(backup_run)
@@ -584,6 +585,7 @@ def create_restore_run(
         job_type=JOB_TYPE_RESTORE_DEPLOYMENT_CREATE_NEW,
         payload=_build_restore_job_payload(run),
         deployment_id=None,
+        correlation_id=correlation_id,
     )
 
     persisted_run = _get_restore_run_or_raise(db, run.id)
@@ -611,6 +613,7 @@ def create_restore_run_from_backup_as_new(
     backup_run_id: UUID,
     target_agent_id: UUID,
     new_deployment_name: str,
+    correlation_id: str | None = None,
 ) -> tuple[RestoreRun, Job]:
     return create_restore_run(
         db,
@@ -618,6 +621,7 @@ def create_restore_run_from_backup_as_new(
         target_agent_id=target_agent_id,
         new_deployment_name=new_deployment_name,
         mode=RESTORE_MODE_RESTORE_AS_NEW_DEPLOYMENT,
+        correlation_id=correlation_id,
     )
 
 

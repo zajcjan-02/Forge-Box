@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_BACKUP_RUN_CREATED,
@@ -116,7 +117,11 @@ def create_backup_run_endpoint(
 ) -> BackupRunJobResponse:
     del payload
     try:
-        backup_run, job = create_manual_backup_run(db, policy_id=policy_id)
+        backup_run, job = create_manual_backup_run(
+            db,
+            policy_id=policy_id,
+            correlation_id=get_correlation_id(request),
+        )
         safe_record_request_audit_event(
             db,
             request,
@@ -190,13 +195,18 @@ def get_backup_run_events_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def verify_backup_run_endpoint(
+    request: Request,
     run_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
     payload: BackupRunCreateRequest | None = Body(default=None),
 ) -> BackupRunJobResponse:
     del payload
     try:
-        backup_run, job = create_backup_verification_job(db, run_id=run_id)
+        backup_run, job = create_backup_verification_job(
+            db,
+            run_id=run_id,
+            correlation_id=get_correlation_id(request),
+        )
         return BackupRunJobResponse(
             backup_run=BackupRunRead.model_validate(backup_run),
             job=job,

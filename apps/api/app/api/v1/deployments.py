@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_DEPLOYMENT_LIFECYCLE_REQUESTED,
@@ -146,7 +147,12 @@ def refresh_deployment_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "refresh")
+        deployment, job = create_deployment_lifecycle_job(
+            db,
+            deployment_id,
+            "refresh",
+            correlation_id=get_correlation_id(request),
+        )
         _record_lifecycle_audit_event(
             db,
             request,
@@ -176,7 +182,12 @@ def start_deployment_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "start")
+        deployment, job = create_deployment_lifecycle_job(
+            db,
+            deployment_id,
+            "start",
+            correlation_id=get_correlation_id(request),
+        )
         _record_lifecycle_audit_event(
             db,
             request,
@@ -206,7 +217,12 @@ def stop_deployment_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "stop")
+        deployment, job = create_deployment_lifecycle_job(
+            db,
+            deployment_id,
+            "stop",
+            correlation_id=get_correlation_id(request),
+        )
         _record_lifecycle_audit_event(
             db,
             request,
@@ -236,7 +252,12 @@ def restart_deployment_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "restart")
+        deployment, job = create_deployment_lifecycle_job(
+            db,
+            deployment_id,
+            "restart",
+            correlation_id=get_correlation_id(request),
+        )
         _record_lifecycle_audit_event(
             db,
             request,
@@ -266,7 +287,12 @@ def remove_deployment_endpoint(
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
-        deployment, job = create_deployment_lifecycle_job(db, deployment_id, "remove")
+        deployment, job = create_deployment_lifecycle_job(
+            db,
+            deployment_id,
+            "remove",
+            correlation_id=get_correlation_id(request),
+        )
         _record_lifecycle_audit_event(
             db,
             request,

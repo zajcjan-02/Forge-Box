@@ -8,7 +8,8 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.models.audit_event import AuditEvent
-from app.schemas.audit import AuditEventCreate, AuditEventListFilters
+from app.schemas.audit import AgentAuditEventCreateRequest, AuditEventCreate, AuditEventListFilters
+from app.services.agents import authenticate_agent, touch_agent_last_seen
 from app.services.audit_exceptions import AuditValidationError
 
 DEFAULT_AUDIT_EVENTS_LIMIT = 50
@@ -58,6 +59,32 @@ def record_audit_event_from_payload(db: Session, payload: dict[str, object]) -> 
     except ValidationError as exc:
         raise AuditValidationError(str(exc)) from exc
     return record_audit_event(db, event)
+
+
+def record_agent_audit_event(
+    db: Session,
+    *,
+    payload: AgentAuditEventCreateRequest,
+    request_id: str | None = None,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> AuditEvent:
+    agent = authenticate_agent(
+        db,
+        agent_id=payload.agent_id,
+        agent_token=payload.agent_token,
+    )
+    touch_agent_last_seen(db, agent)
+    return record_audit_event(
+        db,
+        payload.to_audit_event_create(
+            actor_id=str(agent.id),
+            actor_display=agent.name,
+            request_id=request_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        ),
+    )
 
 
 def list_audit_events(

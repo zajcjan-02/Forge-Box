@@ -197,6 +197,15 @@ def authenticate_agent(
     return agent
 
 
+def touch_agent_last_seen(db: Session, agent: Agent) -> Agent:
+    now = _utc_now()
+    agent.last_seen_at = now
+    if agent.node is not None:
+        agent.node.last_seen_at = now
+    db.flush()
+    return agent
+
+
 def heartbeat_agent(
     db: Session,
     payload: AgentHeartbeatRequest,

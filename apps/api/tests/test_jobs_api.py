@@ -94,6 +94,33 @@ def test_create_job_detail_and_logs_work_for_valid_allowlisted_job(
     assert logs_response.json()[0]["message"] == "Job queued"
 
 
+def test_create_job_uses_request_correlation_id_and_poll_exposes_it(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    agent, token = _create_agent(db_session)
+
+    create_response = client.post(
+        "/api/v1/jobs",
+        headers={"X-Correlation-ID": "job-correlation-123"},
+        json={
+            "agent_id": str(agent.id),
+            "type": "agent.ping",
+            "payload": {},
+        },
+    )
+    poll_response = client.post(
+        "/api/v1/agents/jobs/poll",
+        json={"agent_id": str(agent.id), "agent_token": token},
+    )
+
+    assert create_response.status_code == 201
+    assert create_response.json()["correlation_id"] == "job-correlation-123"
+    assert poll_response.status_code == 200
+    assert poll_response.json()["job"]["id"] == create_response.json()["id"]
+    assert poll_response.json()["job"]["correlation_id"] == "job-correlation-123"
+
+
 def test_create_job_rejects_unknown_type_and_missing_agent(client: TestClient) -> None:
     unknown_type = _create_job(client, agent_id=uuid4(), job_type="agent.run_command")
     missing_agent = _create_job(client, agent_id=uuid4(), job_type="agent.ping")

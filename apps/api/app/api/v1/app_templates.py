@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.audit import safe_record_request_audit_event
+from app.api.request_context import get_correlation_id
 from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_EVENT_DEPLOYMENT_CREATED,
@@ -65,6 +66,7 @@ def deploy_app_template_endpoint(
                 name: reference.model_dump(mode="json")
                 for name, reference in payload.secrets.items()
             },
+            correlation_id=get_correlation_id(request),
         )
         safe_record_request_audit_event(
             db,

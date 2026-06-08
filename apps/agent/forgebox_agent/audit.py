@@ -12,6 +12,37 @@ AUDIT_REQUEST_ID_HEADER = "X-Request-ID"
 AUDIT_CORRELATION_ID_HEADER = "X-Correlation-ID"
 AUDIT_METADATA_MAX_BYTES = 16 * 1024
 AUDIT_IDENTIFIER_MAX_LENGTH = 128
+AUDIT_REFERENCE_MAX_LENGTH = 255
+AUDIT_MESSAGE_MAX_LENGTH = 2000
+
+AUDIT_OUTCOME_SUCCESS = "success"
+AUDIT_OUTCOME_FAILURE = "failure"
+AUDIT_OUTCOME_VALIDATION_ERROR = "validation_error"
+
+AUDIT_SEVERITY_INFO = "info"
+AUDIT_SEVERITY_WARNING = "warning"
+AUDIT_SEVERITY_ERROR = "error"
+
+AUDIT_RESOURCE_TYPE_JOB = "job"
+AUDIT_RESOURCE_TYPE_DEPLOYMENT = "deployment"
+AUDIT_RESOURCE_TYPE_BACKUP_RUN = "backup_run"
+AUDIT_RESOURCE_TYPE_RESTORE_RUN = "restore_run"
+AUDIT_RESOURCE_TYPE_SYSTEM = "system"
+
+AUDIT_EVENT_AGENT_JOB_POLLED = "agent.job.polled"
+AUDIT_EVENT_AGENT_JOB_STARTED = "agent.job.started"
+AUDIT_EVENT_AGENT_JOB_COMPLETED = "agent.job.completed"
+AUDIT_EVENT_AGENT_JOB_FAILED = "agent.job.failed"
+AUDIT_EVENT_AGENT_JOB_REJECTED = "agent.job.rejected"
+AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED = "agent.runtime.action_started"
+AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED = "agent.runtime.action_completed"
+AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED = "agent.runtime.action_failed"
+AUDIT_EVENT_AGENT_BACKUP_STARTED = "agent.backup.started"
+AUDIT_EVENT_AGENT_BACKUP_COMPLETED = "agent.backup.completed"
+AUDIT_EVENT_AGENT_BACKUP_FAILED = "agent.backup.failed"
+AUDIT_EVENT_AGENT_RESTORE_STARTED = "agent.restore.started"
+AUDIT_EVENT_AGENT_RESTORE_COMPLETED = "agent.restore.completed"
+AUDIT_EVENT_AGENT_RESTORE_FAILED = "agent.restore.failed"
 
 _AUDIT_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _AUDIT_CONTROL_CHAR_PATTERN = re.compile(r"[\x00-\x1F\x7F]")
@@ -56,6 +87,36 @@ def sanitize_correlation_id(
 
 def sanitize_request_id(value: object) -> str | None:
     return _sanitize_audit_identifier(value, field_name=AUDIT_REQUEST_ID_HEADER)
+
+
+def sanitize_audit_message(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Audit message must be a string.")
+    candidate = value.strip()
+    if not candidate:
+        raise ValueError("Audit message is required.")
+    if _AUDIT_CONTROL_CHAR_PATTERN.search(candidate):
+        candidate = _AUDIT_CONTROL_CHAR_PATTERN.sub(" ", candidate)
+    return sanitize_text(candidate)[:AUDIT_MESSAGE_MAX_LENGTH].rstrip()
+
+
+def sanitize_audit_reference(
+    value: object,
+    *,
+    field_name: str,
+) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string.")
+    candidate = value.strip()
+    if not candidate:
+        return None
+    if _AUDIT_CONTROL_CHAR_PATTERN.search(candidate):
+        raise ValueError(f"{field_name} contains unsafe control characters.")
+    if len(candidate) > AUDIT_REFERENCE_MAX_LENGTH:
+        raise ValueError(f"{field_name} exceeds max length of {AUDIT_REFERENCE_MAX_LENGTH}.")
+    return candidate
 
 
 def contains_sensitive_audit_key(key: object) -> bool:
