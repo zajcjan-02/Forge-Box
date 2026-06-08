@@ -6,7 +6,7 @@ import { Badge } from "../../../components/ui/Badge";
 import { Card } from "../../../components/ui/Card";
 import { DataTable } from "../../../components/ui/DataTable";
 import { ErrorState } from "../../../components/ui/ErrorState";
-import { getAgents, getAppTemplate } from "../../../lib/api";
+import { getAgents, getAppTemplate, getSecrets } from "../../../lib/api";
 
 type AppTemplateDetailPageProps = {
   params: Promise<{
@@ -29,7 +29,10 @@ export default async function AppTemplateDetailPage({ params }: AppTemplateDetai
     );
   }
 
-  const agents = await getAgents();
+  const [agents, availableSecrets] = await Promise.all([
+    getAgents(),
+    template.secrets.length > 0 ? getSecrets(100) : Promise.resolve([]),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -79,8 +82,17 @@ export default async function AppTemplateDetailPage({ params }: AppTemplateDetai
             </div>
           </dl>
         </Card>
-        <Card title="Deploy" description="Pick an existing agent and a safe deployment name. No image, port, volume, or Compose overrides are accepted in Stage 7.">
-          <DeployTemplateForm templateId={template.id} agents={agents} />
+        <Card
+          title="Deploy"
+          description="Pick an existing agent, enter safe template parameters, and bind stored secrets when required. Raw secret values and arbitrary Compose overrides are not accepted."
+        >
+          <DeployTemplateForm
+            templateId={template.id}
+            agents={agents}
+            parameters={template.parameters}
+            secrets={template.secrets}
+            availableSecrets={availableSecrets}
+          />
         </Card>
       </div>
       <div className="grid gap-6 xl:grid-cols-2">

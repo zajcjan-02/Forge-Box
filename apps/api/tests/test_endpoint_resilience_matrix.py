@@ -33,7 +33,7 @@ from app.services.token_utils import hash_token
 UNSET = object()
 FRAMEWORK_PATHS = {"/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"}
 SENSITIVE_KEY_PATTERN = re.compile(
-    r"(agent_token|join_token|token_hash|raw_token|password|secret|credential|api[_-]?key|private[_-]?key)",
+    r"(agent_token|join_token|token_hash|raw_token|password|secret|credential|plaintext|ciphertext|encrypted[_-]?value|api[_-]?key|private[_-]?key)",
     re.IGNORECASE,
 )
 TOKEN_VALUE_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
@@ -62,6 +62,7 @@ class EndpointCase:
     allow_access_token: bool = False
     allow_raw_join_token: bool = False
     allow_raw_agent_token: bool = False
+    skip_sensitive_response_assert: bool = False
 
 
 @dataclass(frozen=True)
@@ -808,6 +809,57 @@ def _assert_secret_list(
     return _assert
 
 
+def _assert_runtime_deployment_job_without_forbidden_text(
+    expected_type: str,
+    expected_status: str | None = None,
+    *,
+    forbidden_meta_keys: Sequence[str] = (),
+) -> ResponseAsserter:
+    base_assert = _assert_runtime_deployment_job(expected_type, expected_status)
+
+    def _assert(ctx: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        base_assert(ctx, response, prepared)
+        for meta_key in forbidden_meta_keys:
+            assert str(prepared.meta[meta_key]) not in response.text
+
+    return _assert
+
+
+def _assert_template_execution_context(
+    *,
+    expected_secret_name: str,
+    plaintext_meta_key: str,
+    site_name_meta_key: str,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {
+            "job_id",
+            "deployment_id",
+            "template_id",
+            "deployment_name",
+            "runtime_deployment_id",
+            "parameters",
+            "secrets",
+        }
+        assert body["job_id"] == prepared.meta["job_id"]
+        assert body["deployment_id"] == prepared.meta["deployment_id"]
+        assert body["template_id"] == "whoami-parameterized"
+        assert body["deployment_name"] == prepared.meta["deployment_name"]
+        assert body["runtime_deployment_id"] == prepared.meta["deployment_name"]
+        assert body["parameters"] == {"site_name": prepared.meta[site_name_meta_key]}
+        assert body["secrets"] == {
+            expected_secret_name: prepared.meta[plaintext_meta_key],
+        }
+        assert "encrypted_value" not in response.text
+        assert "token_hash" not in response.text
+        assert "agent_token" not in response.text
+        assert "join_token" not in response.text
+
+    return _assert
+
+
 class MatrixContext:
     def __init__(self, client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
         self.client = client
@@ -1086,6 +1138,35 @@ class MatrixContext:
         if status != "pending":
             deployment = mark_deployment_status(self.db_session, deployment.id, status)
         return agent, deployment
+
+    def prepare_parameterized_template_deployment_job(
+        self,
+        *,
+        deployment_name: str | None = None,
+        site_name: str = "ForgeBox Demo",
+    ) -> dict[str, Any]:
+        agent = self.create_agent_direct()
+        secret_name = self.unique("secret")
+        plaintext = f"{self.unique('secret-value')}-plaintext"
+        secret = self.create_secret_api(name=secret_name, value=plaintext)
+        final_deployment_name = deployment_name or self.unique("whoami-parameterized")
+        deployment, job = create_template_deployment_job(
+            self.db_session,
+            template_id="whoami-parameterized",
+            agent_id=agent.id,
+            deployment_name=final_deployment_name,
+            parameters={"site_name": site_name},
+            secrets={"admin_password": {"secret_id": secret["id"]}},
+        )
+        return {
+            "agent": agent,
+            "secret": secret,
+            "plaintext": plaintext,
+            "site_name": site_name,
+            "deployment_name": final_deployment_name,
+            "deployment_id": str(deployment.id),
+            "job_id": str(job.id),
+        }
 
     def create_gateway_route_api(self, *, deployment_id: UUID, route_slug: str) -> dict[str, Any]:
         response = self.client.post(
@@ -3140,17 +3221,30 @@ def _app_template_specs() -> list[EndpointSpec]:
                     _assert_runtime_deployment_job("runtime.compose.deploy_template", "pending"),
                 ),
                 EndpointCase(
-                    "different_name",
+                    "parameterized_template",
                     "success",
                     201,
                     lambda ctx: (
-                        agent := ctx.create_agent_direct(),
+                        prepared := ctx.prepare_parameterized_template_deployment_job(),
                         _request(
-                            "/api/v1/app-templates/whoami/deploy",
-                            json={"agent_id": str(agent.id), "deployment_name": ctx.unique("demo")},
+                            "/api/v1/app-templates/whoami-parameterized/deploy",
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "deployment_name": prepared["deployment_name"],
+                                "parameters": {"site_name": prepared["site_name"]},
+                                "secrets": {"admin_password": {"secret_id": prepared["secret"]["id"]}},
+                            },
+                            meta={
+                                "plaintext": prepared["plaintext"],
+                                "secret_id": prepared["secret"]["id"],
+                            },
                         ),
                     )[1],
-                    _assert_runtime_deployment_job("runtime.compose.deploy_template", "pending"),
+                    _assert_runtime_deployment_job_without_forbidden_text(
+                        "runtime.compose.deploy_template",
+                        "pending",
+                        forbidden_meta_keys=("plaintext", "secret_id"),
+                    ),
                 ),
                 EndpointCase(
                     "registered_agent",
@@ -3176,13 +3270,136 @@ def _app_template_specs() -> list[EndpointSpec]:
                     _assert_bad_request,
                 ),
                 EndpointCase(
-                    "invalid_agent_id",
+                    "missing_required_secret",
                     "bad_request",
                     400,
-                    lambda ctx: _request(
-                        "/api/v1/app-templates/whoami/deploy",
-                        json={"agent_id": "not-a-uuid", "deployment_name": "whoami-demo"},
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/app-templates/whoami-parameterized/deploy",
+                            json={
+                                "agent_id": str(agent.id),
+                                "deployment_name": ctx.unique("whoami"),
+                                "parameters": {"site_name": "ForgeBox Demo"},
+                                "secrets": {},
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _agent_deployment_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/deployments/{deployment_id}/execution-context",
+            cases=[
+                EndpointCase(
+                    "default",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_parameterized_template_deployment_job(),
+                        _request(
+                            f"/api/v1/agents/deployments/{prepared['deployment_id']}/execution-context",
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "agent_token": prepared["agent"].token,
+                                "job_id": prepared["job_id"],
+                            },
+                            meta=prepared,
+                        ),
+                    )[1],
+                    _assert_template_execution_context(
+                        expected_secret_name="admin_password",
+                        plaintext_meta_key="plaintext",
+                        site_name_meta_key="site_name",
                     ),
+                    skip_sensitive_response_assert=True,
+                ),
+                EndpointCase(
+                    "accept_json",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_parameterized_template_deployment_job(site_name="ForgeBox Matrix"),
+                        _request(
+                            f"/api/v1/agents/deployments/{prepared['deployment_id']}/execution-context",
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "agent_token": prepared["agent"].token,
+                                "job_id": prepared["job_id"],
+                            },
+                            headers={"accept": "application/json"},
+                            meta=prepared,
+                        ),
+                    )[1],
+                    _assert_template_execution_context(
+                        expected_secret_name="admin_password",
+                        plaintext_meta_key="plaintext",
+                        site_name_meta_key="site_name",
+                    ),
+                    skip_sensitive_response_assert=True,
+                ),
+                EndpointCase(
+                    "accept_any",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_parameterized_template_deployment_job(site_name="ForgeBox Any"),
+                        _request(
+                            f"/api/v1/agents/deployments/{prepared['deployment_id']}/execution-context",
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "agent_token": prepared["agent"].token,
+                                "job_id": prepared["job_id"],
+                            },
+                            headers={"accept": "*/*"},
+                            meta=prepared,
+                        ),
+                    )[1],
+                    _assert_template_execution_context(
+                        expected_secret_name="admin_password",
+                        plaintext_meta_key="plaintext",
+                        site_name_meta_key="site_name",
+                    ),
+                    skip_sensitive_response_assert=True,
+                ),
+                EndpointCase(
+                    "invalid_deployment_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_parameterized_template_deployment_job(),
+                        _request(
+                            _invalid_uuid_path("/api/v1/agents/deployments/{deployment_id}/execution-context"),
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "agent_token": prepared["agent"].token,
+                                "job_id": prepared["job_id"],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "missing_job_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_parameterized_template_deployment_job(),
+                        _request(
+                            f"/api/v1/agents/deployments/{prepared['deployment_id']}/execution-context",
+                            json={
+                                "agent_id": str(prepared["agent"].id),
+                                "agent_token": prepared["agent"].token,
+                            },
+                        ),
+                    )[1],
                     _assert_bad_request,
                 ),
             ],
@@ -7538,6 +7755,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_job_specs(),
     *_agent_backup_specs(),
     *_agent_restore_specs(),
+    *_agent_deployment_specs(),
     *_agent_read_specs(),
     *_app_template_specs(),
     *_secret_specs(),
@@ -7612,7 +7830,8 @@ def test_endpoint_resilience_matrix(
 
     assert response.status_code == case.expected_status
     assert response.status_code < 500 or response.status_code == 503 == case.expected_status
-    _assert_no_sensitive_response(response, case)
+    if not case.skip_sensitive_response_assert:
+        _assert_no_sensitive_response(response, case)
 
     if case.assert_response is not None:
         case.assert_response(ctx, response, prepared)

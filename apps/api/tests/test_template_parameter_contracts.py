@@ -4,6 +4,7 @@ from app.core.security import (
     REDACTED_SECRET_VALUE,
     contains_sensitive_key,
     redact_sensitive_mapping,
+    sanitize_json_mapping,
 )
 from app.schemas.app_template import AppTemplateRead
 from app.templates.contracts import (
@@ -282,6 +283,7 @@ def test_redact_sensitive_mapping_redacts_nested_secret_values() -> None:
                 "nested": [
                     {"api_key": "abc123"},
                     {"joinToken": "join-me"},
+                    {"encrypted_value": "ciphertext"},
                 ],
             }
         }
@@ -293,9 +295,11 @@ def test_redact_sensitive_mapping_redacts_nested_secret_values() -> None:
             "nested": [
                 {"api_key": REDACTED_SECRET_VALUE},
                 {"joinToken": REDACTED_SECRET_VALUE},
+                {"encrypted_value": REDACTED_SECRET_VALUE},
             ],
         }
     }
+    assert contains_sensitive_key("encrypted_value") is True
 
 
 def test_redact_sensitive_mapping_does_not_redact_harmless_keys() -> None:
@@ -308,6 +312,36 @@ def test_redact_sensitive_mapping_does_not_redact_harmless_keys() -> None:
     assert contains_sensitive_key("tokenizer") is False
     assert contains_sensitive_key("secretary") is False
     assert redact_sensitive_mapping(payload) == payload
+
+
+def test_sanitize_json_mapping_redacts_sensitive_keys_and_values() -> None:
+    sanitized = sanitize_json_mapping(
+        {
+            "message": "completed with fb_agent_runtime_secret",
+            "encrypted_value": "ciphertext",
+            "plaintext": "stored-secret-value",
+            "nested": {
+                "password": "super-secret",
+                "api_key": "abc123",
+                "plain": "ok",
+            },
+        }
+    )
+
+    serialized = str(sanitized)
+
+    assert sanitized["message"] == "completed with [redacted-token]"
+    assert sanitized["nested"]["plain"] == "ok"
+    assert REDACTED_SECRET_VALUE in serialized
+    assert "[redacted-key-" in serialized
+    assert "encrypted_value" not in serialized
+    assert "plaintext" not in serialized
+    assert "password" not in serialized
+    assert "api_key" not in serialized
+    assert "ciphertext" not in serialized
+    assert "stored-secret-value" not in serialized
+    assert "super-secret" not in serialized
+    assert "abc123" not in serialized
 
 
 def test_template_metadata_response_does_not_include_secret_values() -> None:

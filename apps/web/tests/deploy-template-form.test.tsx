@@ -75,6 +75,8 @@ describe("DeployTemplateForm", () => {
           body: JSON.stringify({
             agentId: "agent-1",
             deploymentName: "whoami-demo",
+            parameters: {},
+            secrets: {},
           }),
         },
       );
@@ -87,5 +89,86 @@ describe("DeployTemplateForm", () => {
       "href",
       "/jobs/job-1",
     );
+  });
+
+  it("renders template parameters and secret selectors, then deploys with secret_id references only", async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        deployment: { id: "deployment-2" },
+        job: { id: "job-2" },
+      }),
+    } as Response);
+    const user = userEvent.setup();
+
+    render(
+      <DeployTemplateForm
+        templateId="whoami-parameterized"
+        agents={AGENTS}
+        parameters={[
+          {
+            name: "site_name",
+            type: "string",
+            required: true,
+            default: "ForgeBox Demo",
+            max_length: 80,
+            description: "Safe display name.",
+          },
+        ]}
+        secrets={[
+          {
+            name: "admin_password",
+            required: true,
+            source: "existing_secret_ref",
+            description: "Stored secret reference.",
+          },
+        ]}
+        availableSecrets={[
+          {
+            id: "secret-1",
+            name: "whoami-admin-password",
+            scope: "global",
+            description: "Admin password",
+            metadata: {},
+            created_at: "2026-06-04T09:00:00Z",
+            updated_at: "2026-06-04T09:00:00Z",
+            last_used_at: null,
+            deleted_at: null,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByLabelText("Site Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Admin Password")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create new secret" })).toHaveAttribute("href", "/secrets/new");
+    expect(screen.queryByLabelText("Secret value")).not.toBeInTheDocument();
+
+    await user.clear(screen.getByLabelText("Site Name"));
+    await user.type(screen.getByLabelText("Site Name"), "ForgeBox Demo");
+    await user.selectOptions(screen.getByLabelText("Admin Password"), "secret-1");
+    await user.click(screen.getByRole("button", { name: "Deploy template" }));
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/app-templates/whoami-parameterized/deploy",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            agentId: "agent-1",
+            deploymentName: "whoami-parameterized-demo",
+            parameters: {
+              site_name: "ForgeBox Demo",
+            },
+            secrets: {
+              admin_password: {
+                secretId: "secret-1",
+              },
+            },
+          }),
+        },
+      );
+    });
   });
 });

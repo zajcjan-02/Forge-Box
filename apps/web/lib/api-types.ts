@@ -94,6 +94,27 @@ export type AgentRecord = {
   updated_at: string;
 };
 
+export type SecretScopeValue = "global";
+
+export type SecretRecord = {
+  id: string;
+  name: string;
+  scope: SecretScopeValue;
+  description: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+  deleted_at: string | null;
+};
+
+export type SecretCreateInput = {
+  name: string;
+  description?: string | null;
+  value: string;
+  scope: SecretScopeValue;
+};
+
 export type JobListItem = {
   id: string;
   agent_id: string;
@@ -365,6 +386,35 @@ export type AppTemplateRequirementsRecord = {
   minimum_memory_mb: number;
 };
 
+export type AppTemplateParameterType =
+  | "string"
+  | "number"
+  | "boolean"
+  | "enum"
+  | "hostname_label"
+  | "slug"
+  | "port_from_safe_range"
+  | "secret";
+
+export type AppTemplateParameterRecord = {
+  name: string;
+  type: AppTemplateParameterType;
+  required: boolean;
+  description?: string;
+  default?: string | number | boolean | null;
+  max_length?: number;
+  enum_values?: string[];
+  generated?: boolean;
+  secret_source?: string;
+};
+
+export type AppTemplateSecretDefinitionRecord = {
+  name: string;
+  required: boolean;
+  source: "existing_secret_ref";
+  description?: string;
+};
+
 export type AppTemplateListItem = {
   id: string;
   name: string;
@@ -379,6 +429,19 @@ export type AppTemplateListItem = {
 export type AppTemplateRecord = AppTemplateListItem & {
   requires: AppTemplateRequirementsRecord;
   default_ports: AppTemplatePortRecord[];
+  parameters: AppTemplateParameterRecord[];
+  secrets: AppTemplateSecretDefinitionRecord[];
+};
+
+export type AppTemplateSecretReferenceInput = {
+  secret_id: string;
+};
+
+export type AppTemplateDeployInput = {
+  agent_id: string;
+  deployment_name: string;
+  parameters?: Record<string, unknown>;
+  secrets?: Record<string, AppTemplateSecretReferenceInput>;
 };
 
 export type AppTemplateDeployResponse = {

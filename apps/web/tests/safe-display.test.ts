@@ -1,4 +1,5 @@
 import {
+  containsSensitiveKey,
   formatJsonForDisplay,
   sanitizeTextForDisplay,
   sanitizeValueForDisplay,
@@ -13,6 +14,8 @@ describe("safe-display", () => {
     const sanitized = sanitizeValueForDisplay({
       agent_token: "fb_agent_secret",
       private_key: "fb_join_private_secret",
+      encrypted_value: "ciphertext",
+      plaintext: "stored-secret-value",
       nested: {
         api_key: "fb_agent_api_secret",
         password: "fb_join_password_secret",
@@ -23,14 +26,24 @@ describe("safe-display", () => {
     const serialized = JSON.stringify(sanitized);
 
     expect(serialized).toContain("[redacted-key");
-    expect(serialized).toContain("[redacted-token]");
+    expect(serialized).toContain("[REDACTED]");
     expect(serialized).toContain("ok");
     expect(serialized).not.toContain("agent_token");
     expect(serialized).not.toContain("private_key");
     expect(serialized).not.toContain("api_key");
     expect(serialized).not.toContain("password");
+    expect(serialized).not.toContain("encrypted_value");
+    expect(serialized).not.toContain("plaintext");
     expect(serialized).not.toContain("fb_agent_secret");
     expect(serialized).not.toContain("fb_join_private_secret");
+    expect(serialized).not.toContain("ciphertext");
+    expect(serialized).not.toContain("stored-secret-value");
+  });
+
+  it("does not over-redact harmless key names", () => {
+    expect(containsSensitiveKey("tokenizer")).toBe(false);
+    expect(containsSensitiveKey("secretary")).toBe(false);
+    expect(containsSensitiveKey("api_version")).toBe(false);
   });
 
   it("formats sanitized JSON for display", () => {
@@ -42,6 +55,7 @@ describe("safe-display", () => {
     expect(formatted).toContain("[redacted-key");
     expect(formatted).not.toContain("token_hash");
     expect(formatted).not.toContain("credential");
+    expect(formatted).not.toContain("deadbeef");
     expect(formatted).not.toContain("fb_agent_credential_secret");
   });
 });

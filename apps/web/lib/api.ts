@@ -9,9 +9,13 @@ import {
 } from "./api-client";
 import type {
   AgentRecord,
+  AppTemplateDeployInput,
   AppTemplateDeployResponse,
   AppTemplateListItem,
+  AppTemplateParameterRecord,
   AppTemplateRecord,
+  AppTemplateSecretDefinitionRecord,
+  AppTemplateSecretReferenceInput,
   BackupEventRecord,
   BackupPolicyCreateInput,
   BackupPolicyFilters,
@@ -42,14 +46,21 @@ import type {
   RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
+  SecretCreateInput,
+  SecretRecord,
+  SecretScopeValue,
   SystemInfo,
 } from "./api-types";
 
 export type {
   AgentRecord,
+  AppTemplateDeployInput,
   AppTemplateDeployResponse,
   AppTemplateListItem,
+  AppTemplateParameterRecord,
   AppTemplateRecord,
+  AppTemplateSecretDefinitionRecord,
+  AppTemplateSecretReferenceInput,
   BackupEventRecord,
   BackupPolicyCreateInput,
   BackupPolicyFilters,
@@ -79,6 +90,9 @@ export type {
   RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
+  SecretCreateInput,
+  SecretRecord,
+  SecretScopeValue,
   SystemInfo,
 } from "./api-types";
 
@@ -126,6 +140,33 @@ export async function getAgents(): Promise<AgentRecord[]> {
   return fetchCollection<AgentRecord>("/api/v1/agents");
 }
 
+export async function getSecrets(limit = 50): Promise<SecretRecord[]> {
+  const suffix = buildQueryString({ limit });
+  return fetchCollection<SecretRecord>(`/api/v1/secrets${suffix}`);
+}
+
+export async function getSecret(id: string): Promise<SecretRecord | null> {
+  return fetchResource<SecretRecord>(`/api/v1/secrets/${id}`);
+}
+
+export async function createSecret(
+  payload: SecretCreateInput,
+): Promise<ApiRequestResult<SecretRecord>> {
+  return requestJson<SecretRecord>("/api/v1/secrets", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteSecret(id: string): Promise<ApiRequestResult<SecretRecord>> {
+  return requestJson<SecretRecord>(`/api/v1/secrets/${id}`, {
+    method: "DELETE",
+  });
+}
+
 export async function getAppTemplates(): Promise<AppTemplateListItem[]> {
   return fetchCollection<AppTemplateListItem>("/api/v1/app-templates");
 }
@@ -134,20 +175,27 @@ export async function getAppTemplate(templateId: string): Promise<AppTemplateRec
   return fetchResource<AppTemplateRecord>(`/api/v1/app-templates/${templateId}`);
 }
 
-export async function deployAppTemplate(
+export async function deployAppTemplateWithParameters(
   templateId: string,
-  agentId: string,
-  deploymentName: string,
-) {
+  payload: AppTemplateDeployInput,
+): Promise<ApiRequestResult<AppTemplateDeployResponse>> {
   return requestJson<AppTemplateDeployResponse>(`/api/v1/app-templates/${templateId}/deploy`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      agent_id: agentId,
-      deployment_name: deploymentName,
-    }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deployAppTemplate(
+  templateId: string,
+  agentId: string,
+  deploymentName: string,
+): Promise<ApiRequestResult<AppTemplateDeployResponse>> {
+  return deployAppTemplateWithParameters(templateId, {
+    agent_id: agentId,
+    deployment_name: deploymentName,
   });
 }
 

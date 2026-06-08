@@ -4,6 +4,7 @@ from forgebox_agent.security import (
     REDACTED_SECRET_VALUE,
     contains_sensitive_key,
     redact_sensitive_mapping,
+    sanitize_json_mapping,
 )
 from forgebox_agent.templates.contracts import (
     SECRET_SOURCE_EXISTING_SECRET_REF,
@@ -35,6 +36,7 @@ def test_agent_side_redaction_helper_redacts_secret_like_keys() -> None:
                 "nested": [
                     {"token_hash": "deadbeef"},
                     {"privateKey": "-----BEGIN PRIVATE KEY-----"},
+                    {"encrypted_value": "ciphertext"},
                 ],
             }
         }
@@ -46,10 +48,39 @@ def test_agent_side_redaction_helper_redacts_secret_like_keys() -> None:
             "nested": [
                 {"token_hash": REDACTED_SECRET_VALUE},
                 {"privateKey": REDACTED_SECRET_VALUE},
+                {"encrypted_value": REDACTED_SECRET_VALUE},
             ],
         }
     }
     assert contains_sensitive_key("privateKey") is True
+    assert contains_sensitive_key("encrypted_value") is True
+
+
+def test_agent_side_json_sanitizer_redacts_sensitive_keys_and_values() -> None:
+    sanitized = sanitize_json_mapping(
+        {
+            "message": "completed with fb_agent_runtime_secret",
+            "ciphertext": "opaque-runtime-data",
+            "nested": {
+                "token_hash": "deadbeef",
+                "private_key": "-----BEGIN PRIVATE KEY-----",
+                "plain": "ok",
+            },
+        }
+    )
+
+    serialized = str(sanitized)
+
+    assert sanitized["message"] == "completed with [redacted-token]"
+    assert sanitized["nested"]["plain"] == "ok"
+    assert REDACTED_SECRET_VALUE in serialized
+    assert "[redacted-key-" in serialized
+    assert "ciphertext" not in serialized
+    assert "opaque-runtime-data" not in serialized
+    assert "token_hash" not in serialized
+    assert "deadbeef" not in serialized
+    assert "private_key" not in serialized
+    assert "BEGIN PRIVATE KEY" not in serialized
 
 
 def test_agent_side_runtime_parameter_values_reject_secret_like_keys_unless_template_defined() -> None:

@@ -455,6 +455,7 @@ def test_runtime_job_redacts_sensitive_result_fields_before_complete() -> None:
                 details={
                     "project_name": "forgebox-smoke-app",
                     "agent_token": "fb_agent_registered_secret",
+                    "encrypted_value": "ciphertext",
                     "nested": {
                         "token_hash": "deadbeef",
                         "private_key": "fb_join_private_secret",
@@ -489,10 +490,14 @@ def test_runtime_job_redacts_sensitive_result_fields_before_complete() -> None:
     assert "fb_agent_registered_secret" not in serialized
     assert "fb_join_private_secret" not in serialized
     assert "agent_token" not in serialized
+    assert "encrypted_value" not in serialized
+    assert "ciphertext" not in serialized
     assert "token_hash" not in serialized
+    assert "deadbeef" not in serialized
     assert "private_key" not in serialized
     assert "[redacted-key" in serialized
     assert "[redacted-token]" in serialized
+    assert "[REDACTED]" in serialized
 
 
 def test_runtime_job_failure_redacts_sensitive_messages_in_logs_and_failures(

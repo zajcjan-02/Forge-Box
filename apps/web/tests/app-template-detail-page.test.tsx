@@ -3,10 +3,10 @@ import { beforeEach, describe, it, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({
   getAppTemplate: vi.fn(async () => ({
-    id: "whoami",
-    name: "Whoami",
+    id: "whoami-parameterized",
+    name: "Whoami Parameterized",
     version: "1.0.0",
-    description: "Small HTTP service for testing deployments.",
+    description: "Whoami with validated parameters and injected secret-backed environment values.",
     runtime: "docker_compose",
     category: "testing",
     is_builtin: true,
@@ -20,8 +20,26 @@ vi.mock("../lib/api", () => ({
       {
         name: "http",
         container_port: 80,
-        host_port: 18081,
+        host_port: 18091,
         protocol: "tcp",
+      },
+    ],
+    parameters: [
+      {
+        name: "site_name",
+        type: "string",
+        required: true,
+        default: "ForgeBox Demo",
+        max_length: 80,
+        description: "Safe display name injected into the runtime environment.",
+      },
+    ],
+    secrets: [
+      {
+        name: "admin_password",
+        required: true,
+        source: "existing_secret_ref",
+        description: "Stored secret reference resolved only at deploy time.",
       },
     ],
   })),
@@ -38,6 +56,19 @@ vi.mock("../lib/api", () => ({
       registered_at: "2026-05-23T10:00:00Z",
       created_at: "2026-05-23T10:00:00Z",
       updated_at: "2026-05-23T10:05:00Z",
+    },
+  ]),
+  getSecrets: vi.fn(async () => [
+    {
+      id: "secret-1",
+      name: "whoami-admin-password",
+      scope: "global",
+      description: "Admin password",
+      metadata: {},
+      created_at: "2026-06-04T09:00:00Z",
+      updated_at: "2026-06-04T09:00:00Z",
+      last_used_at: null,
+      deleted_at: null,
     },
   ]),
   getAgent: vi.fn(async () => null),
@@ -84,14 +115,17 @@ describe("AppTemplateDetailPage", () => {
 
     render(page);
 
-    expect(screen.getByRole("heading", { name: "Whoami" })).toBeInTheDocument();
-    expect(screen.getByText("Small HTTP service for testing deployments.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Whoami Parameterized" })).toBeInTheDocument();
+    expect(screen.getByText("Whoami with validated parameters and injected secret-backed environment values.")).toBeInTheDocument();
     expect(screen.getByText("docker_compose")).toBeInTheDocument();
     expect(screen.getByText("testing")).toBeInTheDocument();
     expect(screen.getByText("64 MB")).toBeInTheDocument();
-    expect(screen.getByText("18081")).toBeInTheDocument();
+    expect(screen.getByText("18091")).toBeInTheDocument();
     expect(screen.getByLabelText("Agent")).toBeInTheDocument();
     expect(screen.getByLabelText("Deployment name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Site Name")).toBeInTheDocument();
+    expect(screen.getByLabelText("Admin Password")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create new secret" })).toHaveAttribute("href", "/secrets/new");
     expect(screen.getByRole("button", { name: "Deploy template" })).toBeInTheDocument();
   });
 

@@ -7,7 +7,7 @@ REDACTED_TOKEN = "[redacted-token]"
 REDACTED_SECRET_VALUE = "[REDACTED]"
 TOKEN_PATTERN = re.compile(r"fb_(?:agent|join)_[A-Za-z0-9_-]+")
 SENSITIVE_JSON_KEY_PATTERN = re.compile(
-    r"(token|hash|password|secret|credential|api[_-]?key|private[_-]?key)",
+    r"(token|hash|password|secret|credential|plaintext|ciphertext|encrypted[_-]?value|api[_-]?key|private[_-]?key)",
     re.IGNORECASE,
 )
 _CAMEL_CASE_BOUNDARY_PATTERN = re.compile(r"([a-z0-9])([A-Z])")
@@ -17,6 +17,8 @@ _SENSITIVE_SINGLE_PART_KEYS = {
     "secret",
     "password",
     "credential",
+    "plaintext",
+    "ciphertext",
 }
 _SENSITIVE_MULTI_PART_KEYS = {
     ("api", "key"),
@@ -24,6 +26,7 @@ _SENSITIVE_MULTI_PART_KEYS = {
     ("agent", "token"),
     ("join", "token"),
     ("token", "hash"),
+    ("encrypted", "value"),
 }
 
 
@@ -90,6 +93,8 @@ def sanitize_json_mapping(value: Mapping[str, Any] | None) -> dict[str, Any]:
         if SENSITIVE_JSON_KEY_PATTERN.search(key):
             redacted_key_count += 1
             key = REDACTED_KEY_TEMPLATE.format(index=redacted_key_count)
+            sanitized[key] = REDACTED_SECRET_VALUE
+            continue
         sanitized[key] = sanitize_json_value(item)
     return sanitized
 
