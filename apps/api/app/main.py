@@ -4,6 +4,7 @@ from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 
 from app.api.authorization import enforce_request_authorization
+from app.api.request_context import request_context_middleware
 from app.api.request_validation import (
     reject_unexpected_query_params,
     request_validation_exception_to_bad_request,
@@ -40,6 +41,7 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         lifespan=lifespan,
     )
+    application.middleware("http")(request_context_middleware)
     application.add_exception_handler(RequestValidationError, request_validation_exception_to_bad_request)
     application.include_router(health_router, dependencies=[Depends(reject_unexpected_query_params)])
     application.include_router(

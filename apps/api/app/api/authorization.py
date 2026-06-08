@@ -6,7 +6,15 @@ from typing import Annotated
 from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_AUTH_ACCESS_DENIED,
+    AUDIT_OUTCOME_DENIED,
+    AUDIT_RESOURCE_TYPE_AUTH,
+)
 from app.core.authz import AUTH_ERROR_STATUS_DETAILS, has_permission, is_known_permission
+from app.core.authz import ROLE_ADMIN
 from app.core.config import Settings, get_settings
 from app.core.endpoint_permissions import (
     AUTH_CLASSIFICATION_AGENT,
@@ -123,9 +131,18 @@ def require_permission(permission: str) -> Callable[..., User]:
         raise ValueError(f"Unknown permission: {permission}")
 
     def _require(
+        request: Request,
+        db: Annotated[Session, Depends(get_db_session)],
         current_user: Annotated[User, Depends(require_authenticated_user)],
     ) -> User:
         if not has_permission(current_user.role, permission):
+            _record_access_denied_audit_event(
+                db,
+                request,
+                current_user,
+                reason="missing_required_permission",
+                required_permissions=[permission],
+            )
             raise _raise_forbidden()
         return current_user
 
@@ -141,13 +158,39 @@ def require_any_permission(*permissions: str) -> Callable[..., User]:
         raise ValueError(f"Unknown permissions: {joined_unknown_permissions}")
 
     def _require(
+        request: Request,
+        db: Annotated[Session, Depends(get_db_session)],
         current_user: Annotated[User, Depends(require_authenticated_user)],
     ) -> User:
         if not any(has_permission(current_user.role, permission) for permission in permissions):
+            _record_access_denied_audit_event(
+                db,
+                request,
+                current_user,
+                reason="missing_any_required_permission",
+                required_permissions=list(permissions),
+            )
             raise _raise_forbidden()
         return current_user
 
     return _require
+
+
+def require_admin_user(
+    request: Request,
+    db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
+) -> User:
+    if current_user.role != ROLE_ADMIN:
+        _record_access_denied_audit_event(
+            db,
+            request,
+            current_user,
+            reason="admin_only_route",
+            required_permissions=["role:admin"],
+        )
+        raise _raise_forbidden()
+    return current_user
 
 
 def enforce_request_authorization(
@@ -181,5 +224,41 @@ def enforce_request_authorization(
         settings=settings,
     )
     if not has_permission(current_user.role, endpoint_permission.required_permission):
+        _record_access_denied_audit_event(
+            db,
+            request,
+            current_user,
+            reason="endpoint_permission_denied",
+            required_permissions=[endpoint_permission.required_permission],
+        )
         raise _raise_forbidden()
 
+
+def _record_access_denied_audit_event(
+    db: Session,
+    request: Request,
+    current_user: User,
+    *,
+    reason: str,
+    required_permissions: list[str],
+) -> None:
+    safe_record_request_audit_event(
+        db,
+        request,
+        event_type=AUDIT_EVENT_AUTH_ACCESS_DENIED,
+        actor_type=AUDIT_ACTOR_TYPE_USER,
+        actor_id=str(current_user.id),
+        actor_display=current_user.name,
+        resource_type=AUDIT_RESOURCE_TYPE_AUTH,
+        resource_id=request.url.path,
+        outcome=AUDIT_OUTCOME_DENIED,
+        severity="warning",
+        message="Access denied for protected endpoint.",
+        metadata={
+            "http_method": request.method,
+            "path": request.url.path,
+            "required_permissions": required_permissions,
+            "role": current_user.role,
+            "reason": reason,
+        },
+    )

@@ -1,11 +1,21 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, status
+from fastapi import APIRouter, Body, Depends, Request, status
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_DEPLOYMENT_CREATED,
+    AUDIT_EVENT_DEPLOYMENT_REMOVED,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+)
+from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
+from app.models.user import User
 from app.schemas.deployment import (
     RuntimeDeploymentJobResponse,
     RuntimeHelperRequest,
@@ -41,13 +51,28 @@ def queue_runtime_inspect_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def queue_smoke_app_deploy_endpoint(
+    request: Request,
     agent_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = queue_smoke_app_deploy_job(db, agent_id)
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_DEPLOYMENT_CREATED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+            resource_id=str(deployment.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Smoke deployment created.",
+            metadata={"deployment_name": deployment.name, "job_id": str(job.id), "agent_id": str(agent_id)},
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -94,13 +119,28 @@ def queue_smoke_app_stop_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def queue_smoke_app_remove_endpoint(
+    request: Request,
     agent_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = queue_smoke_app_remove_job(db, agent_id)
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_DEPLOYMENT_REMOVED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+            resource_id=str(deployment.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Smoke deployment removal requested.",
+            metadata={"deployment_name": deployment.name, "job_id": str(job.id), "agent_id": str(agent_id)},
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)

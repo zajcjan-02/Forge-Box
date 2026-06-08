@@ -1,11 +1,20 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_RESTORE_RUN_CREATED,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+)
+from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
+from app.models.user import User
 from app.schemas.restore import (
     RestoreAsNewRequest,
     RestoreEventRead,
@@ -27,8 +36,10 @@ router = APIRouter(tags=["restores"])
 
 @router.post("/restore-runs", response_model=RestoreRunJobResponse, status_code=status.HTTP_201_CREATED)
 def create_restore_run_endpoint(
+    request: Request,
     payload: RestoreRunCreateRequest,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
 ) -> RestoreRunJobResponse:
     try:
         restore_run, job = create_restore_run(
@@ -37,6 +48,16 @@ def create_restore_run_endpoint(
             target_agent_id=payload.target_agent_id,
             new_deployment_name=payload.new_deployment_name,
             mode=payload.mode,
+        )
+        _record_restore_run_created_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            restore_run_id=restore_run.id,
+            backup_run_id=restore_run.backup_run_id,
+            job_id=job.id,
+            target_agent_id=restore_run.target_agent_id,
+            new_deployment_name=restore_run.new_deployment_name,
         )
         return RestoreRunJobResponse(
             restore_run=RestoreRunRead.model_validate(restore_run),
@@ -94,9 +115,11 @@ def get_restore_run_events_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def restore_backup_as_new_endpoint(
+    request: Request,
     backup_run_id: UUID,
     payload: RestoreAsNewRequest,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
 ) -> RestoreRunJobResponse:
     try:
         restore_run, job = create_restore_run_from_backup_as_new(
@@ -105,9 +128,50 @@ def restore_backup_as_new_endpoint(
             target_agent_id=payload.target_agent_id,
             new_deployment_name=payload.new_deployment_name,
         )
+        _record_restore_run_created_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            restore_run_id=restore_run.id,
+            backup_run_id=backup_run_id,
+            job_id=job.id,
+            target_agent_id=restore_run.target_agent_id,
+            new_deployment_name=restore_run.new_deployment_name,
+        )
         return RestoreRunJobResponse(
             restore_run=RestoreRunRead.model_validate(restore_run),
             job=job,
         )
     except Exception as exc:
         raise_job_api_error(exc)
+
+
+def _record_restore_run_created_audit_event(
+    db: Session,
+    request: Request,
+    *,
+    current_user: User,
+    restore_run_id: UUID,
+    backup_run_id: UUID,
+    job_id: UUID,
+    target_agent_id: UUID,
+    new_deployment_name: str,
+) -> None:
+    safe_record_request_audit_event(
+        db,
+        request,
+        event_type=AUDIT_EVENT_RESTORE_RUN_CREATED,
+        actor_type=AUDIT_ACTOR_TYPE_USER,
+        actor_id=str(current_user.id),
+        actor_display=current_user.name,
+        resource_type=AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+        resource_id=str(restore_run_id),
+        outcome=AUDIT_OUTCOME_SUCCESS,
+        message="Restore run created.",
+        metadata={
+            "backup_run_id": str(backup_run_id),
+            "job_id": str(job_id),
+            "target_agent_id": str(target_agent_id),
+            "new_deployment_name": new_deployment_name,
+        },
+    )

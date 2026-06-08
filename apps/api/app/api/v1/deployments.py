@@ -1,11 +1,23 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_DEPLOYMENT_LIFECYCLE_REQUESTED,
+    AUDIT_EVENT_DEPLOYMENT_REMOVED,
+    AUDIT_EVENT_GATEWAY_ROUTE_CREATED,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+    AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+)
+from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
+from app.models.user import User
 from app.schemas.deployment import (
     DeploymentEventRead,
     DeploymentRead,
@@ -86,15 +98,34 @@ def get_deployment_jobs_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def create_deployment_gateway_route_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
     payload: GatewayRouteCreateRequest,
+    current_user: Annotated[User, Depends(require_authenticated_user)],
 ) -> GatewayRouteRead:
     try:
         route = create_gateway_route(
             db,
             deployment_id=deployment_id,
             route_slug=payload.route_slug,
+        )
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_GATEWAY_ROUTE_CREATED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+            resource_id=str(route.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Gateway route created for deployment.",
+            metadata={
+                "deployment_id": str(deployment_id),
+                "route_slug": route.route_slug,
+                "status": route.status,
+            },
         )
         return GatewayRouteRead.model_validate(route)
     except Exception as exc:
@@ -107,13 +138,25 @@ def create_deployment_gateway_route_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def refresh_deployment_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = create_deployment_lifecycle_job(db, deployment_id, "refresh")
+        _record_lifecycle_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            job_id=job.id,
+            job_type=job.type,
+            action="refresh",
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -125,13 +168,25 @@ def refresh_deployment_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def start_deployment_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = create_deployment_lifecycle_job(db, deployment_id, "start")
+        _record_lifecycle_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            job_id=job.id,
+            job_type=job.type,
+            action="start",
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -143,13 +198,25 @@ def start_deployment_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def stop_deployment_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = create_deployment_lifecycle_job(db, deployment_id, "stop")
+        _record_lifecycle_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            job_id=job.id,
+            job_type=job.type,
+            action="stop",
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -161,13 +228,25 @@ def stop_deployment_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def restart_deployment_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = create_deployment_lifecycle_job(db, deployment_id, "restart")
+        _record_lifecycle_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            job_id=job.id,
+            job_type=job.type,
+            action="restart",
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
@@ -179,13 +258,73 @@ def restart_deployment_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def remove_deployment_endpoint(
+    request: Request,
     deployment_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: RuntimeHelperRequest | None = Body(default=None),
 ) -> RuntimeDeploymentJobResponse:
     del payload
     try:
         deployment, job = create_deployment_lifecycle_job(db, deployment_id, "remove")
+        _record_lifecycle_audit_event(
+            db,
+            request,
+            current_user=current_user,
+            deployment_id=deployment.id,
+            deployment_name=deployment.name,
+            job_id=job.id,
+            job_type=job.type,
+            action="remove",
+        )
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_DEPLOYMENT_REMOVED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+            resource_id=str(deployment.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Deployment removal requested.",
+            metadata={
+                "deployment_name": deployment.name,
+                "job_id": str(job.id),
+                "job_type": job.type,
+            },
+        )
         return RuntimeDeploymentJobResponse(deployment=deployment, job=job)
     except Exception as exc:
         raise_job_api_error(exc)
+
+
+def _record_lifecycle_audit_event(
+    db: Session,
+    request: Request,
+    *,
+    current_user: User,
+    deployment_id: UUID,
+    deployment_name: str,
+    job_id: UUID,
+    job_type: str,
+    action: str,
+) -> None:
+    safe_record_request_audit_event(
+        db,
+        request,
+        event_type=AUDIT_EVENT_DEPLOYMENT_LIFECYCLE_REQUESTED,
+        actor_type=AUDIT_ACTOR_TYPE_USER,
+        actor_id=str(current_user.id),
+        actor_display=current_user.name,
+        resource_type=AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+        resource_id=str(deployment_id),
+        outcome=AUDIT_OUTCOME_SUCCESS,
+        message="Deployment lifecycle action requested.",
+        metadata={
+            "deployment_name": deployment_name,
+            "job_id": str(job_id),
+            "job_type": job_type,
+            "action": action,
+        },
+    )

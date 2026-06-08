@@ -294,6 +294,7 @@ def get_agent_template_deployment_execution_context(
         "runtime_deployment_id": deployment.runtime_deployment_id or deployment.name,
         "parameters": resolved_parameters,
         "secrets": plaintext_secrets,
+        "secret_refs": resolved_secret_refs,
     }
 
 

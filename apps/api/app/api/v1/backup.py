@@ -1,11 +1,20 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_BACKUP_RUN_CREATED,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+)
+from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
+from app.models.user import User
 from app.schemas.backup import (
     BackupEventRead,
     BackupPolicyCreateRequest,
@@ -99,13 +108,32 @@ def update_backup_policy_endpoint(
     status_code=status.HTTP_201_CREATED,
 )
 def create_backup_run_endpoint(
+    request: Request,
     policy_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: BackupRunCreateRequest | None = Body(default=None),
 ) -> BackupRunJobResponse:
     del payload
     try:
         backup_run, job = create_manual_backup_run(db, policy_id=policy_id)
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_BACKUP_RUN_CREATED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+            resource_id=str(backup_run.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Backup run created.",
+            metadata={
+                "policy_id": str(policy_id),
+                "deployment_id": str(backup_run.deployment_id),
+                "job_id": str(job.id),
+            },
+        )
         return BackupRunJobResponse(
             backup_run=BackupRunRead.model_validate(backup_run),
             job=job,

@@ -2,6 +2,7 @@ from fastapi import HTTPException, status
 
 from app.services.backup_exceptions import BackupConflictError, BackupNotFoundError, BackupValidationError
 from app.services.agents import AgentAuthenticationError, AgentNotFoundError
+from app.services.audit_exceptions import AuditValidationError
 from app.services.app_template_exceptions import AppTemplateNotFoundError, AppTemplateValidationError
 from app.services.deployment_exceptions import (
     DeploymentConflictError,
@@ -74,6 +75,7 @@ def raise_job_api_error(exc: Exception) -> None:
             BackupValidationError,
             RestoreValidationError,
             SecretValidationError,
+            AuditValidationError,
         ),
     ):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

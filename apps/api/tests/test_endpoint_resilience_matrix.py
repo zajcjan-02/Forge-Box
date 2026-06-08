@@ -21,6 +21,8 @@ from app.models.gateway_route import GatewayRoute
 from app.models.node import Node
 from app.models.node_metric_snapshot import NodeMetricSnapshot
 from app.models.user import User
+from app.schemas.audit import AuditEventCreate
+from app.services.audit_events import record_audit_event
 from app.services.auth import create_user
 from app.services.app_templates import create_template_deployment_job
 from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
@@ -126,6 +128,18 @@ def _assert_dict_keys(*keys: str) -> ResponseAsserter:
         assert isinstance(body, dict)
         for key in keys:
             assert key in body
+
+    return _assert
+
+
+def _assert_audit_event_read(expected_event_type: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in ("id", "event_type", "actor_type", "resource_type", "outcome", "metadata", "created_at"):
+            assert key in body
+        if expected_event_type is not None:
+            assert body["event_type"] == expected_event_type
 
     return _assert
 
@@ -261,6 +275,40 @@ def _assert_job_read(
             assert body["id"] == prepared.meta[id_meta_key]
 
     return _assert
+
+
+def _create_audit_event_record(
+    ctx: MatrixContext,
+    *,
+    event_type: str = "job.created",
+    actor_type: str = "user",
+    actor_id: str = "user-123",
+    resource_type: str = "job",
+    resource_id: str = "job-123",
+    outcome: str = "success",
+    correlation_id: str = "matrix-corr",
+    message: str = "Matrix audit event.",
+) -> str:
+    event = record_audit_event(
+        ctx.db_session,
+        AuditEventCreate(
+            event_type=event_type,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            actor_display="Matrix User",
+            resource_type=resource_type,
+            resource_id=resource_id,
+            outcome=outcome,
+            severity="info",
+            correlation_id=correlation_id,
+            request_id="matrix-request",
+            message=message,
+            metadata={"plain": "ok"},
+            ip_address="127.0.0.1",
+            user_agent="pytest-matrix",
+        ),
+    )
+    return str(event.id)
 
 
 def _assert_job_log_response(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
@@ -3284,6 +3332,129 @@ def _app_template_specs() -> list[EndpointSpec]:
                                 "secrets": {},
                             },
                         ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _audit_event_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/audit-events",
+            cases=[
+                EndpointCase(
+                    "empty",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/audit-events"),
+                    _assert_list_response(exact_length=0),
+                ),
+                EndpointCase(
+                    "filtered_by_event_type",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        _create_audit_event_record(ctx, event_type="job.created", resource_id="job-a"),
+                        _create_audit_event_record(
+                            ctx,
+                            event_type="deployment.lifecycle_requested",
+                            resource_type="deployment",
+                            resource_id="deployment-a",
+                            correlation_id="matrix-deploy",
+                        ),
+                        _request("/api/v1/audit-events", params={"event_type": "deployment.lifecycle_requested"}),
+                    )[2],
+                    _assert_list_response(exact_length=1),
+                ),
+                EndpointCase(
+                    "limit_one",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        _create_audit_event_record(ctx, resource_id="job-1", correlation_id="limit-1"),
+                        _create_audit_event_record(ctx, resource_id="job-2", correlation_id="limit-2"),
+                        _request("/api/v1/audit-events", params={"limit": 1}),
+                    )[2],
+                    _assert_list_response(exact_length=1),
+                ),
+                EndpointCase(
+                    "limit_too_large",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/audit-events", params={"limit": 201}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/audit-events", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/audit-events/{audit_event_id}",
+            cases=[
+                EndpointCase(
+                    "job_created_event",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        event_id := _create_audit_event_record(ctx, event_type="job.created", resource_id="job-detail-1"),
+                        _request(f"/api/v1/audit-events/{event_id}", meta={"audit_event_id": event_id}),
+                    )[1],
+                    _assert_audit_event_read("job.created"),
+                ),
+                EndpointCase(
+                    "deployment_event",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        event_id := _create_audit_event_record(
+                            ctx,
+                            event_type="deployment.lifecycle_requested",
+                            resource_type="deployment",
+                            resource_id="deployment-detail-1",
+                        ),
+                        _request(f"/api/v1/audit-events/{event_id}", meta={"audit_event_id": event_id}),
+                    )[1],
+                    _assert_audit_event_read("deployment.lifecycle_requested"),
+                ),
+                EndpointCase(
+                    "secret_event",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        event_id := _create_audit_event_record(
+                            ctx,
+                            event_type="secret.created",
+                            resource_type="secret",
+                            resource_id="secret-detail-1",
+                        ),
+                        _request(f"/api/v1/audit-events/{event_id}", meta={"audit_event_id": event_id}),
+                    )[1],
+                    _assert_audit_event_read("secret.created"),
+                ),
+                EndpointCase(
+                    "invalid_uuid",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/audit-events/{audit_event_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        event_id := _create_audit_event_record(ctx, resource_id="audit-unexpected"),
+                        _request(f"/api/v1/audit-events/{event_id}", params={"unexpected": "1"}),
                     )[1],
                     _assert_bad_request,
                 ),
@@ -7758,6 +7929,7 @@ ENDPOINT_SPECS: list[EndpointSpec] = [
     *_agent_deployment_specs(),
     *_agent_read_specs(),
     *_app_template_specs(),
+    *_audit_event_specs(),
     *_secret_specs(),
     *_job_specs(),
     *_node_specs(),

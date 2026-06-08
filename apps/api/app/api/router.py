@@ -8,6 +8,7 @@ from app.api.v1.agent_join_tokens import router as agent_join_tokens_router
 from app.api.v1.agent_restores import router as agent_restores_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.app_templates import router as app_templates_router
+from app.api.v1.audit_events import router as audit_events_router
 from app.api.v1.backup import router as backup_router
 from app.api.v1.deployments import router as deployments_router
 from app.api.v1.gateway import router as gateway_router
@@ -29,6 +30,7 @@ api_router.include_router(agent_jobs_router)
 api_router.include_router(agent_restores_router)
 api_router.include_router(agents_router)
 api_router.include_router(app_templates_router)
+api_router.include_router(audit_events_router)
 api_router.include_router(secrets_router)
 api_router.include_router(backup_router)
 api_router.include_router(restore_router)

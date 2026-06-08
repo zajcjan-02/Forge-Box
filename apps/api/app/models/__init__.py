@@ -2,6 +2,7 @@
 
 from app.models.agent import Agent
 from app.models.agent_join_token import AgentJoinToken
+from app.models.audit_event import AuditEvent
 from app.models.backup_event import BackupEvent
 from app.models.backup_policy import BackupPolicy
 from app.models.backup_run import BackupRun
@@ -22,6 +23,7 @@ from app.models.user import User
 __all__ = [
     "Agent",
     "AgentJoinToken",
+    "AuditEvent",
     "BackupEvent",
     "BackupPolicy",
     "BackupRun",

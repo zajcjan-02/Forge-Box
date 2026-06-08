@@ -1,0 +1,2 @@
+class AuditValidationError(Exception):
+    pass

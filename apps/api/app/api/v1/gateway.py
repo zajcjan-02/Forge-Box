@@ -1,12 +1,22 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
+from app.api.audit import safe_record_request_audit_event
+from app.audit.contracts import (
+    AUDIT_ACTOR_TYPE_USER,
+    AUDIT_EVENT_GATEWAY_ROUTE_DISABLED,
+    AUDIT_EVENT_GATEWAY_ROUTE_REMOVED,
+    AUDIT_OUTCOME_SUCCESS,
+    AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+)
+from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
 from app.models.gateway_route import GatewayRoute
+from app.models.user import User
 from app.schemas.gateway import (
     GatewayConfigApplyRead,
     GatewayConfigPreviewRead,
@@ -53,26 +63,58 @@ def get_gateway_route_endpoint(
 
 @router.post("/routes/{route_id}/disable", response_model=GatewayRouteRead)
 def disable_gateway_route_endpoint(
+    request: Request,
     route_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: GatewayRouteMutationRequest | None = Body(default=None),
 ) -> GatewayRouteRead:
     del payload
     try:
-        return GatewayRouteRead.model_validate(disable_gateway_route(db, route_id))
+        route = disable_gateway_route(db, route_id)
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_GATEWAY_ROUTE_DISABLED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+            resource_id=str(route.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Gateway route disabled.",
+            metadata={"route_slug": route.route_slug, "status": route.status},
+        )
+        return GatewayRouteRead.model_validate(route)
     except Exception as exc:
         raise_job_api_error(exc)
 
 
 @router.post("/routes/{route_id}/remove", response_model=GatewayRouteRead)
 def remove_gateway_route_endpoint(
+    request: Request,
     route_id: UUID,
     db: Annotated[Session, Depends(get_db_session)],
+    current_user: Annotated[User, Depends(require_authenticated_user)],
     payload: GatewayRouteMutationRequest | None = Body(default=None),
 ) -> GatewayRouteRead:
     del payload
     try:
-        return GatewayRouteRead.model_validate(remove_gateway_route(db, route_id))
+        route = remove_gateway_route(db, route_id)
+        safe_record_request_audit_event(
+            db,
+            request,
+            event_type=AUDIT_EVENT_GATEWAY_ROUTE_REMOVED,
+            actor_type=AUDIT_ACTOR_TYPE_USER,
+            actor_id=str(current_user.id),
+            actor_display=current_user.name,
+            resource_type=AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+            resource_id=str(route.id),
+            outcome=AUDIT_OUTCOME_SUCCESS,
+            message="Gateway route removed.",
+            metadata={"route_slug": route.route_slug, "status": route.status},
+        )
+        return GatewayRouteRead.model_validate(route)
     except Exception as exc:
         raise_job_api_error(exc)
 
