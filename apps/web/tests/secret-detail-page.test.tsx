@@ -43,6 +43,10 @@ describe("SecretDetailPage", () => {
     expect(screen.getByText("global")).toBeInTheDocument();
     expect(screen.getByText("Active")).toBeInTheDocument();
     expect(screen.getByText("Not used yet")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?resource_type=secret&resource_id=secret-1",
+    );
     expect(screen.getByRole("button", { name: "Delete secret" })).toBeInTheDocument();
     expect(screen.queryByText("ciphertext")).not.toBeInTheDocument();
     expect(screen.queryByText("super-secret-value")).not.toBeInTheDocument();

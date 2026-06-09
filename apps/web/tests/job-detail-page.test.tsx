@@ -63,6 +63,10 @@ describe("JobDetailPage", () => {
     render(page);
 
     expect(screen.getByRole("heading", { name: "Job job-1" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?resource_type=job&resource_id=job-1",
+    );
     expect(screen.getAllByText("failed").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: "simulated-agent" })).toHaveAttribute(
       "href",

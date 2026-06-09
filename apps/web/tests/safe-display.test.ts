@@ -7,7 +7,13 @@ import {
 
 describe("safe-display", () => {
   it("redacts token-like strings in plain text", () => {
-    expect(sanitizeTextForDisplay("token=fb_agent_example")).toBe("token=[redacted-token]");
+    expect(sanitizeTextForDisplay("token=fb_agent_example")).toBe("[REDACTED]");
+  });
+
+  it("redacts inline bearer, password, and traceback text", () => {
+    expect(sanitizeTextForDisplay("Bearer abcdefghiJKL12345")).toBe("[REDACTED]");
+    expect(sanitizeTextForDisplay("password=super-secret-value")).toBe("[REDACTED]");
+    expect(sanitizeTextForDisplay("Traceback (most recent call last):\nboom")).toBe("[REDACTED]");
   });
 
   it("redacts sensitive keys recursively while preserving safe values", () => {
@@ -19,6 +25,7 @@ describe("safe-display", () => {
       nested: {
         api_key: "fb_agent_api_secret",
         password: "fb_join_password_secret",
+        sessionToken: "opaque-session-token",
         plain: "ok",
       },
     });
@@ -32,6 +39,7 @@ describe("safe-display", () => {
     expect(serialized).not.toContain("private_key");
     expect(serialized).not.toContain("api_key");
     expect(serialized).not.toContain("password");
+    expect(serialized).not.toContain("sessionToken");
     expect(serialized).not.toContain("encrypted_value");
     expect(serialized).not.toContain("plaintext");
     expect(serialized).not.toContain("fb_agent_secret");

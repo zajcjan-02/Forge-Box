@@ -16,6 +16,7 @@ import {
   getDeployment,
   getJob,
 } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type BackupRunDetailPageProps = {
@@ -84,9 +85,17 @@ export default async function BackupRunDetailPage({ params }: BackupRunDetailPag
         title={`Backup Run ${run.id}`}
         description="Artifact metadata, verification state, linked jobs, and event history for a single backup run."
         actions={
-          <Link href="/backup-runs" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
-            Back to backup runs
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/backup-runs" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+              Back to backup runs
+            </Link>
+            <Link
+              href={buildActivityHref({ resourceType: "backup_run", resourceId: run.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
+            </Link>
+          </div>
         }
       />
       <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">

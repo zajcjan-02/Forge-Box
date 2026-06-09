@@ -170,6 +170,10 @@ describe("DeploymentDetailPage", () => {
     render(page);
 
     expect(screen.getByRole("heading", { name: "forgebox-smoke-app" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?resource_type=deployment&resource_id=deployment-1",
+    );
     expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
     expect(screen.getByText("Deployment ID: deployment-1")).toBeInTheDocument();
     expect(screen.getAllByText("running").length).toBeGreaterThan(0);

@@ -12,6 +12,8 @@ describe("JsonBlock", () => {
           token_hash: "deadbeef",
           encrypted_value: "ciphertext",
           agent_token: "fb_agent_secret",
+          sessionToken: "opaque-session-token",
+          audit_error: "Bearer abcdefghiJKL12345",
         }}
       />,
     );
@@ -24,5 +26,8 @@ describe("JsonBlock", () => {
     expect(screen.queryByText("deadbeef")).not.toBeInTheDocument();
     expect(screen.queryByText("ciphertext")).not.toBeInTheDocument();
     expect(screen.queryByText("fb_agent_secret")).not.toBeInTheDocument();
+    expect(screen.queryByText("sessionToken")).not.toBeInTheDocument();
+    expect(screen.queryByText("opaque-session-token")).not.toBeInTheDocument();
+    expect(screen.queryByText("Bearer abcdefghiJKL12345")).not.toBeInTheDocument();
   });
 });

@@ -115,6 +115,67 @@ export type SecretCreateInput = {
   scope: SecretScopeValue;
 };
 
+export type AuditActorTypeValue = "user" | "agent" | "system" | "anonymous" | "unknown";
+
+export type AuditResourceTypeValue =
+  | "node"
+  | "agent"
+  | "job"
+  | "deployment"
+  | "gateway_route"
+  | "app_template"
+  | "backup_policy"
+  | "backup_run"
+  | "restore_run"
+  | "secret"
+  | "user"
+  | "session"
+  | "auth"
+  | "system";
+
+export type AuditOutcomeValue =
+  | "success"
+  | "failure"
+  | "denied"
+  | "validation_error"
+  | "not_found"
+  | "conflict"
+  | "cancelled"
+  | "unknown";
+
+export type AuditSeverityValue = "debug" | "info" | "warning" | "error" | "critical";
+
+export type AuditEventRecord = {
+  id: string;
+  event_type: string;
+  actor_type: string;
+  actor_id: string | null;
+  actor_display: string | null;
+  resource_type: string;
+  resource_id: string | null;
+  outcome: string;
+  severity: string;
+  correlation_id: string | null;
+  request_id: string | null;
+  message: string;
+  metadata: Record<string, unknown>;
+  ip_address: string | null;
+  user_agent: string | null;
+  created_at: string;
+};
+
+export type AuditEventFilters = {
+  eventType?: string;
+  actorType?: string;
+  actorId?: string;
+  resourceType?: string;
+  resourceId?: string;
+  outcome?: string;
+  severity?: string;
+  correlationId?: string;
+  limit?: number;
+};
+
 export type JobListItem = {
   id: string;
   agent_id: string;

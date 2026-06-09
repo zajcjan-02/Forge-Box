@@ -6,6 +6,7 @@ import { Card } from "../../../components/ui/Card";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { JsonBlock } from "../../../components/ui/JsonBlock";
 import { getJob, getJobLogs } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type JobDetailPageProps = {
@@ -38,9 +39,17 @@ export default async function JobDetailPage({ params }: JobDetailPageProps) {
         title={`Job ${job.id}`}
         description="Detailed view of payload, result, errors, and logs for a single allowlisted job."
         actions={
-          <Link href="/jobs" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
-            Back to jobs
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/jobs" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+              Back to jobs
+            </Link>
+            <Link
+              href={buildActivityHref({ resourceType: "job", resourceId: job.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
+            </Link>
+          </div>
         }
       />
       <Card title="Overview" description="Primary metadata and lifecycle timestamps for this job.">

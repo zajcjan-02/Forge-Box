@@ -100,6 +100,10 @@ describe("AgentDetailPage", () => {
         name: "simulated-agent",
       }),
     ).toHaveAttribute("href", "/nodes/22222222-2222-2222-2222-222222222222");
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?actor_type=agent&actor_id=11111111-1111-1111-1111-111111111111",
+    );
     expect(screen.getByText("Registered at: 2026-05-22T19:00:00Z")).toBeInTheDocument();
     expect(screen.getByText("Last seen: 2026-05-22T19:10:00Z")).toBeInTheDocument();
     expect(screen.getByText("Docker available: true")).toBeInTheDocument();

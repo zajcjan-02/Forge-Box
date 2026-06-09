@@ -7,6 +7,7 @@ import { Card } from "../../../components/ui/Card";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { getAgent, getDeployments, getJobs, getLatestRuntimeCapabilities } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 
 type AgentDetailPageProps = {
   params: Promise<{
@@ -41,9 +42,17 @@ export default async function AgentDetailPage({ params }: AgentDetailPageProps) 
         title={agent.name}
         description="Registered agent overview, runtime capability state, existing action controls, and recent activity."
         actions={
-          <Link href="/agents" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
-            Back to agents
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/agents" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+              Back to agents
+            </Link>
+            <Link
+              href={buildActivityHref({ actorType: "agent", actorId: agent.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
+            </Link>
+          </div>
         }
       />
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">

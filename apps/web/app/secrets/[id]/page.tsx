@@ -4,6 +4,7 @@ import { PageHeader } from "../../../components/layout/PageHeader";
 import { SecretDetailPanel } from "../../../components/secret-detail-panel";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { getSecret } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 
 type SecretDetailPageProps = {
   params: Promise<{
@@ -32,9 +33,17 @@ export default async function SecretDetailPage({ params }: SecretDetailPageProps
         title={secret.name}
         description="Stored secret metadata, deletion controls, and write-only handling details."
         actions={
-          <Link href="/secrets" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
-            Back to secrets
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/secrets" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+              Back to secrets
+            </Link>
+            <Link
+              href={buildActivityHref({ resourceType: "secret", resourceId: secret.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
+            </Link>
+          </div>
         }
       />
       <SecretDetailPanel initialSecret={secret} />

@@ -9,6 +9,12 @@ import {
 } from "./api-client";
 import type {
   AgentRecord,
+  AuditActorTypeValue,
+  AuditEventFilters,
+  AuditEventRecord,
+  AuditOutcomeValue,
+  AuditResourceTypeValue,
+  AuditSeverityValue,
   AppTemplateDeployInput,
   AppTemplateDeployResponse,
   AppTemplateListItem,
@@ -54,6 +60,12 @@ import type {
 
 export type {
   AgentRecord,
+  AuditActorTypeValue,
+  AuditEventFilters,
+  AuditEventRecord,
+  AuditOutcomeValue,
+  AuditResourceTypeValue,
+  AuditSeverityValue,
   AppTemplateDeployInput,
   AppTemplateDeployResponse,
   AppTemplateListItem,
@@ -95,6 +107,7 @@ export type {
   SecretScopeValue,
   SystemInfo,
 } from "./api-types";
+export type { ApiRequestResult } from "./api-client";
 
 export async function fetchSystemInfo(): Promise<SystemInfo | null> {
   return fetchResource<SystemInfo>("/api/v1/system/info");
@@ -147,6 +160,28 @@ export async function getSecrets(limit = 50): Promise<SecretRecord[]> {
 
 export async function getSecret(id: string): Promise<SecretRecord | null> {
   return fetchResource<SecretRecord>(`/api/v1/secrets/${id}`);
+}
+
+export async function getAuditEvents(
+  filters?: AuditEventFilters,
+): Promise<ApiRequestResult<AuditEventRecord[]>> {
+  const suffix = buildQueryString({
+    event_type: filters?.eventType,
+    actor_type: filters?.actorType,
+    actor_id: filters?.actorId,
+    resource_type: filters?.resourceType,
+    resource_id: filters?.resourceId,
+    outcome: filters?.outcome,
+    severity: filters?.severity,
+    correlation_id: filters?.correlationId,
+    limit: filters?.limit,
+  });
+
+  return requestJson<AuditEventRecord[]>(`/api/v1/audit-events${suffix}`);
+}
+
+export async function getAuditEvent(id: string): Promise<ApiRequestResult<AuditEventRecord>> {
+  return requestJson<AuditEventRecord>(`/api/v1/audit-events/${id}`);
 }
 
 export async function createSecret(

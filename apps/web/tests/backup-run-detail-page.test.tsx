@@ -170,6 +170,10 @@ describe("BackupRunDetailPage", () => {
     render(page);
 
     expect(screen.getByRole("heading", { name: "Backup Run run-1" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?resource_type=backup_run&resource_id=run-1",
+    );
     expect(screen.getByText("Stored on agent filesystem")).toBeInTheDocument();
     expect(screen.getByText("whoami-demo-run-1.tar.gz")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Verify backup artifact" })).toBeInTheDocument();

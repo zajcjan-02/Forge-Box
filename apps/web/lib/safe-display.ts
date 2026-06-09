@@ -1,13 +1,29 @@
 const TOKEN_PATTERN = /fb_(?:agent|join)_[A-Za-z0-9_-]+/g;
+const TRACEBACK_PATTERN = /Traceback \(most recent call last\):/i;
+const SENSITIVE_INLINE_VALUE_PATTERN =
+  /\b(?:authorization|cookie|session|password|credential|api[_-]?key|private[_-]?key)\b\s*[:=]\s*\S+/i;
+const SENSITIVE_ASSIGNMENT_PATTERN = /\b(?:secret|token)\b\s*=\s*\S+/i;
+const BEARER_TOKEN_PATTERN = /\bbearer\s+[A-Za-z0-9._-]{8,}/gi;
 const CAMEL_CASE_BOUNDARY_PATTERN = /([a-z0-9])([A-Z])/g;
 const KEY_SPLIT_PATTERN = /[^a-z0-9]+/;
 const REDACTED_SECRET_VALUE = "[REDACTED]";
-const SENSITIVE_SINGLE_PART_KEYS = new Set(["token", "secret", "password", "credential", "plaintext", "ciphertext"]);
+const SENSITIVE_SINGLE_PART_KEYS = new Set([
+  "token",
+  "secret",
+  "password",
+  "credential",
+  "session",
+  "cookie",
+  "authorization",
+  "plaintext",
+  "ciphertext",
+]);
 const SENSITIVE_MULTI_PART_KEYS = new Set([
   "api:key",
   "private:key",
   "agent:token",
   "join:token",
+  "session:token",
   "token:hash",
   "encrypted:value",
 ]);
@@ -42,7 +58,17 @@ export function containsSensitiveKey(key: string): boolean {
 }
 
 export function sanitizeTextForDisplay(value: string): string {
-  return value.replace(TOKEN_PATTERN, "[redacted-token]");
+  if (TRACEBACK_PATTERN.test(value)) {
+    return REDACTED_SECRET_VALUE;
+  }
+  if (SENSITIVE_INLINE_VALUE_PATTERN.test(value)) {
+    return REDACTED_SECRET_VALUE;
+  }
+  if (SENSITIVE_ASSIGNMENT_PATTERN.test(value)) {
+    return REDACTED_SECRET_VALUE;
+  }
+
+  return value.replace(BEARER_TOKEN_PATTERN, REDACTED_SECRET_VALUE).replace(TOKEN_PATTERN, "[redacted-token]");
 }
 
 export function sanitizeValueForDisplay(value: unknown): unknown {

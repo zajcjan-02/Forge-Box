@@ -21,6 +21,7 @@ import {
   getDeploymentJobs,
   getGatewayRoutes,
 } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type DeploymentDetailPageProps = {
@@ -139,9 +140,17 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
         title={deployment.name}
         description="Deployment overview, lifecycle actions, linked jobs, runtime metadata, and event history for the current deployment record."
         actions={
-          <Link href="/deployments" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
-            Back to deployments
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            <Link href="/deployments" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
+              Back to deployments
+            </Link>
+            <Link
+              href={buildActivityHref({ resourceType: "deployment", resourceId: deployment.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
+            </Link>
+          </div>
         }
       />
       <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">

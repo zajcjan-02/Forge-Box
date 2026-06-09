@@ -24,10 +24,17 @@ const STATUS_VARIANTS: Record<string, "neutral" | "accent" | "success" | "warnin
   ok: "success",
   unavailable: "danger",
   unexpected_response: "warning",
+  success: "success",
+  failure: "danger",
+  denied: "warning",
+  validation_error: "warning",
+  not_found: "neutral",
+  conflict: "warning",
   debug: "neutral",
   info: "accent",
   warning: "warning",
   error: "danger",
+  critical: "danger",
 };
 
 type StatusBadgeProps = {

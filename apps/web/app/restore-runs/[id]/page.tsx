@@ -14,6 +14,7 @@ import {
   getRestoreRun,
   getRestoreRunEvents,
 } from "../../../lib/api";
+import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
 type RestoreRunDetailPageProps = {
@@ -62,6 +63,12 @@ export default async function RestoreRunDetailPage({ params }: RestoreRunDetailP
           <div className="flex flex-wrap items-center gap-4">
             <Link href="/restore-runs" className="inline-flex text-sm font-medium text-sky-300 hover:text-sky-200">
               Back to restore runs
+            </Link>
+            <Link
+              href={buildActivityHref({ resourceType: "restore_run", resourceId: run.id })}
+              className="inline-flex text-sm font-medium text-emerald-300 hover:text-emerald-200"
+            >
+              Open activity
             </Link>
             {run.status === "succeeded" && targetDeployment ? (
               <Link

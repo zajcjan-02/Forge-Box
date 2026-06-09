@@ -173,6 +173,10 @@ describe("RestoreRunDetailPage", () => {
     render(page);
 
     expect(screen.getByRole("heading", { name: "Restore Run restore-1" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open activity" })).toHaveAttribute(
+      "href",
+      "/activity?resource_type=restore_run&resource_id=restore-1",
+    );
     expect(screen.getByText("restore as new deployment")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "whoami-demo-run-1.tar.gz" })).toHaveAttribute(
       "href",
