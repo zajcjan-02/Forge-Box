@@ -8,6 +8,7 @@ from app.services.audit_events import (
     list_audit_events,
     record_audit_event,
     record_audit_event_from_payload,
+    safe_record_audit_event,
 )
 from app.services.audit_exceptions import AuditValidationError
 
@@ -106,3 +107,33 @@ def test_list_audit_events_filters_and_detail_lookup_work(db_session) -> None:
     assert found is not None
     assert found.id == second.id
     assert get_audit_event(db_session, first.id) is not None
+
+
+def test_safe_record_audit_event_rolls_back_and_returns_none_on_failure(monkeypatch) -> None:
+    class FakeSession:
+        def __init__(self) -> None:
+            self.rollback_calls = 0
+
+        def rollback(self) -> None:
+            self.rollback_calls += 1
+
+    def _explode(db, payload):
+        raise RuntimeError("audit persistence exploded")
+
+    monkeypatch.setattr("app.services.audit_events.record_audit_event_from_payload", _explode)
+    db = FakeSession()
+
+    result = safe_record_audit_event(
+        db,
+        {
+            "event_type": "job.created",
+            "actor_type": "user",
+            "resource_type": "job",
+            "outcome": "success",
+            "message": "Job created.",
+            "metadata": {},
+        },
+    )
+
+    assert result is None
+    assert db.rollback_calls == 1

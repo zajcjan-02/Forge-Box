@@ -95,9 +95,7 @@ def sanitize_audit_message(value: object) -> str:
     candidate = value.strip()
     if not candidate:
         raise ValueError("Audit message is required.")
-    if _AUDIT_CONTROL_CHAR_PATTERN.search(candidate):
-        candidate = _AUDIT_CONTROL_CHAR_PATTERN.sub(" ", candidate)
-    return sanitize_text(candidate)[:AUDIT_MESSAGE_MAX_LENGTH].rstrip()
+    return sanitize_text(_sanitize_audit_string(candidate))[:AUDIT_MESSAGE_MAX_LENGTH].rstrip()
 
 
 def sanitize_audit_reference(

@@ -353,9 +353,10 @@ def sanitize_request_id(value: object) -> str | None:
 
 def sanitize_audit_message(value: object) -> str:
     candidate = _validate_named_value(value, field_name="Audit message")
-    if _AUDIT_CONTROL_CHAR_PATTERN.search(candidate):
-        raise ValueError("Audit message contains unsafe control characters.")
-    return sanitize_text(candidate, max_length=AUDIT_MESSAGE_MAX_LENGTH)
+    return sanitize_text(
+        _sanitize_audit_string(candidate),
+        max_length=AUDIT_MESSAGE_MAX_LENGTH,
+    )
 
 
 def sanitize_audit_optional_text(

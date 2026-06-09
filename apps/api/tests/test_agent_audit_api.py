@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from app.models.agent import Agent
 from app.models.audit_event import AuditEvent
 from app.models.node import Node
+from app.services.deployments import create_pending_smoke_deployment
+from app.services.jobs import create_job
 from app.services.token_utils import hash_token
 
 
@@ -63,8 +65,24 @@ def _payload(agent: Agent, token: str, **overrides: object) -> dict[str, object]
     return payload
 
 
+def _create_job_for_agent(
+    db_session: Session,
+    *,
+    agent: Agent,
+    correlation_id: str = "corr-job-123",
+) -> object:
+    return create_job(
+        db_session,
+        agent_id=agent.id,
+        job_type="agent.ping",
+        payload={},
+        correlation_id=correlation_id,
+    )
+
+
 def test_agent_audit_event_submit_persists_agent_actor_and_updates_last_seen(client, db_session: Session) -> None:
     agent, token = _create_agent(db_session)
+    job = _create_job_for_agent(db_session, agent=agent)
     previous_last_seen_at = agent.last_seen_at
     previous_node_last_seen_at = agent.node.last_seen_at if agent.node is not None else None
 
@@ -73,6 +91,9 @@ def test_agent_audit_event_submit_persists_agent_actor_and_updates_last_seen(cli
         json=_payload(
             agent,
             token,
+            resource_id=str(job.id),
+            correlation_id=str(job.correlation_id),
+            message=f"Agent started job {job.id}.",
             metadata={
                 "plain": "ok",
                 "agent_token": token,
@@ -86,7 +107,7 @@ def test_agent_audit_event_submit_persists_agent_actor_and_updates_last_seen(cli
     assert body["actor_type"] == "agent"
     assert body["actor_id"] == str(agent.id)
     assert body["actor_display"] == agent.name
-    assert body["correlation_id"] == "corr-job-123"
+    assert body["correlation_id"] == str(job.correlation_id)
     assert body["metadata"] == {
         "plain": "ok",
         "agent_token": "[REDACTED]",
@@ -107,15 +128,16 @@ def test_agent_audit_event_submit_persists_agent_actor_and_updates_last_seen(cli
     assert persisted is not None
     assert persisted.actor_type == "agent"
     assert persisted.actor_id == str(agent.id)
-    assert persisted.correlation_id == "corr-job-123"
+    assert persisted.correlation_id == str(job.correlation_id)
 
 
 def test_agent_audit_event_submit_rejects_invalid_token(client, db_session: Session) -> None:
     agent, _ = _create_agent(db_session)
+    job = _create_job_for_agent(db_session, agent=agent)
 
     response = client.post(
         "/api/v1/agents/audit-events",
-        json=_payload(agent, "fb_agent_wrong_token"),
+        json=_payload(agent, "fb_agent_wrong_token", resource_id=str(job.id), correlation_id=str(job.correlation_id)),
     )
 
     assert response.status_code == 401
@@ -130,7 +152,7 @@ def test_agent_audit_event_submit_returns_404_for_missing_agent(client) -> None:
             "agent_token": "fb_agent_missing",
             "event_type": "agent.job.started",
             "resource_type": "job",
-            "resource_id": "job-123",
+            "resource_id": str(uuid4()),
             "outcome": "success",
             "message": "missing agent",
             "metadata": {},
@@ -153,10 +175,17 @@ def test_agent_audit_event_submit_rejects_client_supplied_actor_fields(
     extra_field: dict[str, object],
 ) -> None:
     agent, token = _create_agent(db_session)
+    job = _create_job_for_agent(db_session, agent=agent)
 
     response = client.post(
         "/api/v1/agents/audit-events",
-        json=_payload(agent, token, **extra_field),
+        json=_payload(
+            agent,
+            token,
+            resource_id=str(job.id),
+            correlation_id=str(job.correlation_id),
+            **extra_field,
+        ),
     )
 
     assert response.status_code == 400
@@ -164,6 +193,7 @@ def test_agent_audit_event_submit_rejects_client_supplied_actor_fields(
 
 def test_agent_audit_event_submit_redacts_sensitive_metadata_and_tracebacks(client, db_session: Session) -> None:
     agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
     join_token = f"fb_join_{uuid4().hex}"
 
     response = client.post(
@@ -173,10 +203,10 @@ def test_agent_audit_event_submit_redacts_sensitive_metadata_and_tracebacks(clie
             token,
             event_type="agent.runtime.action_failed",
             resource_type="deployment",
-            resource_id="deployment-123",
+            resource_id=str(deployment.id),
             outcome="failure",
             severity="error",
-            message="Runtime action failed for deployment-123.",
+            message="authorization=Bearer abcdefghijklmnop",
             metadata={
                 "join_token": join_token,
                 "trace": "Traceback (most recent call last): secret exploded",
@@ -188,6 +218,7 @@ def test_agent_audit_event_submit_redacts_sensitive_metadata_and_tracebacks(clie
 
     assert response.status_code == 201
     body = response.json()
+    assert body["message"] == "[REDACTED]"
     assert body["metadata"] == {
         "join_token": "[REDACTED]",
         "trace": "[REDACTED]",
@@ -196,3 +227,62 @@ def test_agent_audit_event_submit_redacts_sensitive_metadata_and_tracebacks(clie
     }
     assert token not in response.text
     assert join_token not in response.text
+    persisted = db_session.scalar(select(AuditEvent).where(AuditEvent.id == UUID(body["id"])))
+    assert persisted is not None
+    assert persisted.message == "[REDACTED]"
+
+
+def test_agent_audit_event_submit_rejects_non_owned_job_resource(client, db_session: Session) -> None:
+    owner, _ = _create_agent(db_session, name="owner-agent")
+    other_agent, other_token = _create_agent(db_session, name="other-agent")
+    owned_job = _create_job_for_agent(db_session, agent=owner, correlation_id="corr-owned-job")
+
+    response = client.post(
+        "/api/v1/agents/audit-events",
+        json=_payload(
+            other_agent,
+            other_token,
+            resource_id=str(owned_job.id),
+            correlation_id=str(owned_job.correlation_id),
+            message=f"Agent started job {owned_job.id}.",
+        ),
+    )
+
+    assert response.status_code == 403
+
+
+def test_agent_audit_event_submit_rejects_mismatched_job_correlation_id(client, db_session: Session) -> None:
+    agent, token = _create_agent(db_session)
+    job = _create_job_for_agent(db_session, agent=agent, correlation_id="corr-job-real")
+
+    response = client.post(
+        "/api/v1/agents/audit-events",
+        json=_payload(
+            agent,
+            token,
+            resource_id=str(job.id),
+            correlation_id="corr-job-wrong",
+            message=f"Agent started job {job.id}.",
+        ),
+    )
+
+    assert response.status_code == 400
+
+
+def test_agent_audit_event_submit_rejects_inconsistent_event_resource_type(client, db_session: Session) -> None:
+    agent, token = _create_agent(db_session)
+    deployment = create_pending_smoke_deployment(db_session, agent.id)
+
+    response = client.post(
+        "/api/v1/agents/audit-events",
+        json=_payload(
+            agent,
+            token,
+            resource_type="deployment",
+            resource_id=str(deployment.id),
+            correlation_id=None,
+            message="Agent started a control-plane job.",
+        ),
+    )
+
+    assert response.status_code == 400

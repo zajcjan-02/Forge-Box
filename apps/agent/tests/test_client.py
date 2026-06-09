@@ -333,7 +333,7 @@ def test_submit_audit_event_uses_agent_route_and_redacts_metadata() -> None:
                 "severity": "info",
                 "correlation_id": "corr-job-1",
                 "request_id": "req-1",
-                "message": "Agent started a control-plane job.",
+                "message": "[REDACTED]",
                 "metadata": {"join_token": "[REDACTED]", "plain": "ok"},
                 "ip_address": "127.0.0.1",
                 "user_agent": "python-httpx/test",
@@ -360,7 +360,7 @@ def test_submit_audit_event_uses_agent_route_and_redacts_metadata() -> None:
         outcome="success",
         severity="info",
         correlation_id="corr-job-1",
-        message="Agent started a control-plane job.",
+        message="authorization=Bearer abcdefghijklmnop",
         metadata={
             "join_token": "fb_join_secret",
             "note": "started by fb_agent_registered_secret",
@@ -378,7 +378,7 @@ def test_submit_audit_event_uses_agent_route_and_redacts_metadata() -> None:
         "outcome": "success",
         "severity": "info",
         "correlation_id": "corr-job-1",
-        "message": "Agent started a control-plane job.",
+        "message": "[REDACTED]",
         "metadata": {
             "join_token": "[REDACTED]",
             "note": "started by [redacted-token]",

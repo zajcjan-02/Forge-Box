@@ -120,6 +120,25 @@ def test_secret_creation_records_redacted_audit_event(client) -> None:
     assert plaintext not in list_response.text
 
 
+def test_secret_creation_succeeds_when_audit_persistence_fails(client, monkeypatch) -> None:
+    def _explode(*args, **kwargs):
+        raise RuntimeError("audit insert exploded")
+
+    monkeypatch.setattr("app.services.audit_events.record_audit_event_from_payload", _explode)
+
+    response = client.post(
+        "/api/v1/secrets",
+        json={
+            "name": f"stage15d-secret-{uuid4().hex[:8]}",
+            "description": "Stage 15D secret",
+            "value": "stage15d-secret-plaintext",
+            "scope": "global",
+        },
+    )
+
+    assert response.status_code == 201
+
+
 def test_job_creation_records_audit_event(client, db_session: Session) -> None:
     agent = _create_agent(db_session)
 
@@ -134,6 +153,26 @@ def test_job_creation_records_audit_event(client, db_session: Session) -> None:
     assert audit_response.status_code == 200
     assert len(audit_response.json()) == 1
     assert audit_response.json()[0]["metadata"]["job_type"] == "agent.ping"
+
+
+def test_job_creation_succeeds_when_audit_persistence_fails(
+    client,
+    db_session: Session,
+    monkeypatch,
+) -> None:
+    agent = _create_agent(db_session)
+
+    def _explode(*args, **kwargs):
+        raise RuntimeError("audit insert exploded")
+
+    monkeypatch.setattr("app.services.audit_events.record_audit_event_from_payload", _explode)
+
+    response = client.post(
+        "/api/v1/jobs",
+        json={"agent_id": str(agent.id), "type": "agent.ping", "payload": {}},
+    )
+
+    assert response.status_code == 201
 
 
 def test_deployment_lifecycle_request_records_audit_event(client, db_session: Session) -> None:

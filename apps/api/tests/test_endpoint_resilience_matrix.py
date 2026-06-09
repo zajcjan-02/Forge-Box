@@ -3042,6 +3042,7 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                     201,
                     lambda ctx: (
                         agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id),
                         _request(
                             "/api/v1/agents/audit-events",
                             json={
@@ -3049,15 +3050,15 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                                 "agent_token": agent.token,
                                 "event_type": "agent.job.started",
                                 "resource_type": "job",
-                                "resource_id": "job-123",
+                                "resource_id": job["id"],
                                 "outcome": "success",
                                 "severity": "info",
-                                "correlation_id": "matrix-agent-audit-1",
-                                "message": "Agent started a control-plane job.",
+                                "correlation_id": job["correlation_id"],
+                                "message": f"Agent started job {job['id']}.",
                                 "metadata": {"plain": "ok"},
                             },
                         ),
-                    )[1],
+                    )[2],
                     _assert_agent_audit_event_read("agent.job.started"),
                 ),
                 EndpointCase(
@@ -3065,15 +3066,15 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                     "success",
                     201,
                     lambda ctx: (
-                        agent := ctx.create_agent_direct(),
+                        prepared := ctx.create_smoke_deployment(),
                         _request(
                             "/api/v1/agents/audit-events",
                             json={
-                                "agent_id": str(agent.id),
-                                "agent_token": agent.token,
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
                                 "event_type": "agent.runtime.action_failed",
                                 "resource_type": "deployment",
-                                "resource_id": "deployment-123",
+                                "resource_id": str(prepared[1].id),
                                 "outcome": "failure",
                                 "severity": "error",
                                 "correlation_id": "matrix-agent-audit-2",
@@ -3092,18 +3093,18 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                     "success",
                     201,
                     lambda ctx: (
-                        agent := ctx.create_agent_direct(),
+                        prepared := ctx.prepare_backup_run(),
                         _request(
                             "/api/v1/agents/audit-events",
                             json={
-                                "agent_id": str(agent.id),
-                                "agent_token": agent.token,
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
                                 "event_type": "agent.backup.completed",
                                 "resource_type": "backup_run",
-                                "resource_id": "backup-run-123",
+                                "resource_id": prepared[3]["backup_run"]["id"],
                                 "outcome": "success",
                                 "severity": "info",
-                                "correlation_id": "matrix-agent-audit-3",
+                                "correlation_id": prepared[3]["job"]["correlation_id"],
                                 "message": "Agent completed a backup run.",
                                 "metadata": {"artifact_name": "backup.tar.gz"},
                             },
@@ -3117,6 +3118,7 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                     400,
                     lambda ctx: (
                         agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id),
                         _request(
                             "/api/v1/agents/audit-events",
                             json={
@@ -3124,12 +3126,12 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                                 "agent_token": agent.token,
                                 "event_type": "agent.job.started",
                                 "resource_type": "job",
-                                "resource_id": "job-123",
+                                "resource_id": job["id"],
                                 "outcome": "success",
                                 "metadata": {},
                             },
                         ),
-                    )[1],
+                    )[2],
                     _assert_bad_request,
                 ),
                 EndpointCase(
@@ -3138,6 +3140,7 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                     400,
                     lambda ctx: (
                         agent := ctx.create_agent_direct(),
+                        job := ctx.create_job_api(agent_id=agent.id),
                         _request(
                             "/api/v1/agents/audit-events",
                             json={
@@ -3145,14 +3148,15 @@ def _agent_audit_event_specs() -> list[EndpointSpec]:
                                 "agent_token": agent.token,
                                 "event_type": "agent.job.started",
                                 "resource_type": "job",
-                                "resource_id": "job-123",
+                                "resource_id": job["id"],
                                 "outcome": "success",
-                                "message": "Agent started a control-plane job.",
+                                "correlation_id": job["correlation_id"],
+                                "message": f"Agent started job {job['id']}.",
                                 "metadata": {},
                                 "actor_type": "user",
                             },
                         ),
-                    )[1],
+                    )[2],
                     _assert_bad_request,
                 ),
             ],

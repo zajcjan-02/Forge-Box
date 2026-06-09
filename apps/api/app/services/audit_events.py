@@ -7,13 +7,73 @@ from pydantic import ValidationError
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
+from app.audit.contracts import (
+    AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+    AUDIT_EVENT_AGENT_BACKUP_FAILED,
+    AUDIT_EVENT_AGENT_BACKUP_STARTED,
+    AUDIT_EVENT_AGENT_JOB_COMPLETED,
+    AUDIT_EVENT_AGENT_JOB_FAILED,
+    AUDIT_EVENT_AGENT_JOB_POLLED,
+    AUDIT_EVENT_AGENT_JOB_POLLED_V2,
+    AUDIT_EVENT_AGENT_JOB_REJECTED,
+    AUDIT_EVENT_AGENT_JOB_STARTED,
+    AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+    AUDIT_EVENT_AGENT_RESTORE_FAILED,
+    AUDIT_EVENT_AGENT_RESTORE_STARTED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+    AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
+    AUDIT_RESOURCE_TYPE_AGENT,
+    AUDIT_RESOURCE_TYPE_BACKUP_RUN,
+    AUDIT_RESOURCE_TYPE_DEPLOYMENT,
+    AUDIT_RESOURCE_TYPE_JOB,
+    AUDIT_RESOURCE_TYPE_NODE,
+    AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+    AUDIT_RESOURCE_TYPE_SYSTEM,
+)
+from app.models.agent import Agent
 from app.models.audit_event import AuditEvent
+from app.models.backup_run import BackupRun
+from app.models.deployment import Deployment
+from app.models.job import Job
+from app.models.restore_run import RestoreRun
 from app.schemas.audit import AgentAuditEventCreateRequest, AuditEventCreate, AuditEventListFilters
 from app.services.agents import authenticate_agent, touch_agent_last_seen
-from app.services.audit_exceptions import AuditValidationError
+from app.services.audit_exceptions import AuditAccessError, AuditValidationError
 
 DEFAULT_AUDIT_EVENTS_LIMIT = 50
 MAX_AUDIT_EVENTS_LIMIT = 200
+_AGENT_JOB_EVENT_TYPES = frozenset(
+    {
+        AUDIT_EVENT_AGENT_JOB_POLLED,
+        AUDIT_EVENT_AGENT_JOB_POLLED_V2,
+        AUDIT_EVENT_AGENT_JOB_STARTED,
+        AUDIT_EVENT_AGENT_JOB_COMPLETED,
+        AUDIT_EVENT_AGENT_JOB_FAILED,
+        AUDIT_EVENT_AGENT_JOB_REJECTED,
+    }
+)
+_AGENT_BACKUP_EVENT_TYPES = frozenset(
+    {
+        AUDIT_EVENT_AGENT_BACKUP_STARTED,
+        AUDIT_EVENT_AGENT_BACKUP_COMPLETED,
+        AUDIT_EVENT_AGENT_BACKUP_FAILED,
+    }
+)
+_AGENT_RESTORE_EVENT_TYPES = frozenset(
+    {
+        AUDIT_EVENT_AGENT_RESTORE_STARTED,
+        AUDIT_EVENT_AGENT_RESTORE_COMPLETED,
+        AUDIT_EVENT_AGENT_RESTORE_FAILED,
+    }
+)
+_AGENT_RUNTIME_EVENT_TYPES = frozenset(
+    {
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_STARTED,
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_COMPLETED,
+        AUDIT_EVENT_AGENT_RUNTIME_ACTION_FAILED,
+    }
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +134,8 @@ def record_agent_audit_event(
         agent_id=payload.agent_id,
         agent_token=payload.agent_token,
     )
+    _validate_agent_audit_resource_shape(payload)
+    _validate_agent_audit_resource_ownership(db, agent=agent, payload=payload)
     touch_agent_last_seen(db, agent)
     return record_audit_event(
         db,
@@ -133,6 +195,118 @@ def safe_record_audit_event(db: Session, payload: dict[str, object]) -> AuditEve
         event_type = payload.get("event_type")
         logger.exception("Audit event persistence failed for event_type=%s", event_type)
         return None
+
+
+def _validate_agent_audit_resource_shape(payload: AgentAuditEventCreateRequest) -> None:
+    expected_resource_types: frozenset[str] | None = None
+
+    if payload.event_type in _AGENT_JOB_EVENT_TYPES:
+        expected_resource_types = frozenset({AUDIT_RESOURCE_TYPE_JOB})
+    elif payload.event_type in _AGENT_BACKUP_EVENT_TYPES:
+        expected_resource_types = frozenset({AUDIT_RESOURCE_TYPE_BACKUP_RUN})
+    elif payload.event_type in _AGENT_RESTORE_EVENT_TYPES:
+        expected_resource_types = frozenset({AUDIT_RESOURCE_TYPE_RESTORE_RUN})
+    elif payload.event_type in _AGENT_RUNTIME_EVENT_TYPES:
+        expected_resource_types = frozenset({AUDIT_RESOURCE_TYPE_DEPLOYMENT, AUDIT_RESOURCE_TYPE_SYSTEM})
+
+    if expected_resource_types is None:
+        return
+    if payload.resource_type not in expected_resource_types:
+        allowed = ", ".join(sorted(expected_resource_types))
+        raise AuditValidationError(
+            f"Audit event type '{payload.event_type}' must use one of: {allowed}."
+        )
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_SYSTEM:
+        if payload.resource_id is not None:
+            raise AuditValidationError("System-scoped agent audit events must not include resource_id.")
+        return
+    if payload.resource_id is None:
+        raise AuditValidationError(f"Audit event type '{payload.event_type}' requires resource_id.")
+
+
+def _validate_agent_audit_resource_ownership(
+    db: Session,
+    *,
+    agent: Agent,
+    payload: AgentAuditEventCreateRequest,
+) -> None:
+    resource_id = payload.resource_id
+    if resource_id is None:
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_SYSTEM:
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_AGENT:
+        if resource_id != str(agent.id):
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_NODE:
+        if resource_id != str(agent.node_id):
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        return
+
+    resource_uuid = _parse_resource_uuid(payload.resource_type, resource_id)
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_JOB:
+        job = db.scalar(select(Job).where(Job.id == resource_uuid))
+        if job is None:
+            raise AuditValidationError("Audit job resource was not found.")
+        if job.agent_id != agent.id:
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        _validate_resource_correlation_id(payload.correlation_id, job.correlation_id)
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_DEPLOYMENT:
+        deployment = db.scalar(select(Deployment).where(Deployment.id == resource_uuid))
+        if deployment is None:
+            raise AuditValidationError("Audit deployment resource was not found.")
+        if deployment.agent_id != agent.id:
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_BACKUP_RUN:
+        run = db.scalar(select(BackupRun).where(BackupRun.id == resource_uuid))
+        if run is None:
+            raise AuditValidationError("Audit backup run resource was not found.")
+        if run.agent_id != agent.id:
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        _validate_linked_run_correlation_id(db, payload.correlation_id, run.job_id)
+        return
+    if payload.resource_type == AUDIT_RESOURCE_TYPE_RESTORE_RUN:
+        run = db.scalar(select(RestoreRun).where(RestoreRun.id == resource_uuid))
+        if run is None:
+            raise AuditValidationError("Audit restore run resource was not found.")
+        if run.target_agent_id != agent.id:
+            raise AuditAccessError("Audit resource does not belong to the authenticated agent.")
+        _validate_linked_run_correlation_id(db, payload.correlation_id, run.job_id)
+
+
+def _parse_resource_uuid(resource_type: str, resource_id: str) -> UUID:
+    try:
+        return UUID(resource_id)
+    except ValueError as exc:
+        raise AuditValidationError(f"{resource_type} resource_id must be a valid UUID.") from exc
+
+
+def _validate_linked_run_correlation_id(
+    db: Session,
+    submitted_correlation_id: str | None,
+    job_id: UUID | None,
+) -> None:
+    if job_id is None:
+        return
+    job = db.scalar(select(Job).where(Job.id == job_id))
+    if job is None:
+        return
+    _validate_resource_correlation_id(submitted_correlation_id, job.correlation_id)
+
+
+def _validate_resource_correlation_id(
+    submitted_correlation_id: str | None,
+    expected_correlation_id: str | None,
+) -> None:
+    if (
+        submitted_correlation_id is not None
+        and expected_correlation_id is not None
+        and submitted_correlation_id != expected_correlation_id
+    ):
+        raise AuditValidationError("correlation_id must match the linked job.")
 
 
 def _normalize_filters(

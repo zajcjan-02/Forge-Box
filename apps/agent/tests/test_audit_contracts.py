@@ -22,6 +22,7 @@ from forgebox_agent.audit import (
     AUDIT_REQUEST_ID_HEADER,
     REDACTED_SECRET_VALUE,
     redact_audit_metadata,
+    sanitize_audit_message,
     sanitize_correlation_id,
     sanitize_request_id,
     validate_audit_metadata,
@@ -126,3 +127,19 @@ def test_agent_metadata_validation_removes_plaintext_token_like_values() -> None
     assert "[redacted-token]" in serialized
     assert REDACTED_SECRET_VALUE in serialized
     assert sanitized["details"]["plain"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Agent started for fb_agent_registered_secret", "Agent started for [redacted-token]"),
+        ("authorization=Bearer abcdefghijklmnop", REDACTED_SECRET_VALUE),
+        ("password: super-secret", REDACTED_SECRET_VALUE),
+        ("Traceback (most recent call last): boom", REDACTED_SECRET_VALUE),
+    ],
+)
+def test_agent_sanitize_audit_message_redacts_inline_sensitive_content(
+    message: str,
+    expected: str,
+) -> None:
+    assert sanitize_audit_message(message) == expected

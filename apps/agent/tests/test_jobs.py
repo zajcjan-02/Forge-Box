@@ -309,6 +309,109 @@ def test_backup_job_emits_backup_audit_events() -> None:
     assert all(event["correlation_id"] == "corr-backup-1" for event in client.audit_events)
 
 
+def test_backup_job_emits_redacted_backup_failure_audit_event() -> None:
+    job_id = str(uuid4())
+    backup_run_id = uuid4()
+    policy_id = uuid4()
+    deployment_id = uuid4()
+
+    class StubClient:
+        def __init__(self) -> None:
+            self.audit_events: list[dict[str, object]] = []
+            self.failures: list[str] = []
+
+        def poll_job(self, identity: AgentIdentity) -> AgentJob:
+            return AgentJob(
+                id=job_id,
+                type="backup.deployment.create",
+                correlation_id="corr-backup-failure-1",
+                payload={
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "deployment_id": str(deployment_id),
+                },
+            )
+
+        def start_job(self, identity: AgentIdentity, job_id: str):
+            return {"status": "running"}
+
+        def append_job_log(self, identity: AgentIdentity, job_id: str, level: str, message: str):
+            return {"message": message}
+
+        def complete_job(self, identity: AgentIdentity, job_id: str, result: dict[str, object]):
+            raise AssertionError("complete_job should not be called")
+
+        def fail_job(self, identity: AgentIdentity, job_id: str, error_message: str):
+            raise AssertionError("fail_job should not be called")
+
+        def get_backup_run_context(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str):
+            return BackupExecutionContext.model_validate(
+                {
+                    "backup_run_id": str(backup_run_id),
+                    "policy_id": str(policy_id),
+                    "job_id": job_id,
+                    "deployment_id": str(deployment_id),
+                    "deployment_name": "whoami-demo",
+                    "target_type": "local_agent_filesystem",
+                    "scopes": ["deployment_metadata"],
+                    "artifact_name": "whoami-demo.tar.gz",
+                    "deployment_metadata": {"template_id": "whoami"},
+                    "runtime": "docker_compose",
+                    "runtime_deployment_id": "whoami-demo",
+                    "compose_directory": "/var/lib/forgebox-agent/runtime/compose/whoami-demo",
+                    "named_volumes": [],
+                }
+            )
+
+        def complete_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, result):
+            raise AssertionError("complete_backup_run should not be called")
+
+        def fail_backup_run(self, identity: AgentIdentity, backup_run_id_raw: str, job_id_raw: str, error_message: str):
+            self.failures.append(error_message)
+            return {"status": "failed"}
+
+        def reject_job(self, identity: AgentIdentity, job_id: str, reason: str):
+            raise AssertionError("reject_job should not be called")
+
+        def submit_metrics(self, identity: AgentIdentity, metrics: MetricSnapshot):
+            raise AssertionError("submit_metrics should not be called")
+
+        def submit_audit_event(self, identity: AgentIdentity, **payload):
+            self.audit_events.append(payload)
+            return {"status": "ok"}
+
+        def get_system_info(self):
+            return {"name": "ForgeBox API"}
+
+    class ExplodingBackupExecutor:
+        def create_deployment_backup(self, context):
+            raise RuntimeError("fb_agent_secret backup exploded")
+
+        def verify_deployment_backup(self, context):
+            raise AssertionError("verify_deployment_backup should not be called")
+
+    client = StubClient()
+    runner = AgentJobRunner(
+        client=client,
+        disk_path="/",
+        metrics_getter=lambda disk_path: _metrics(),
+        deployment_backup_executor=ExplodingBackupExecutor(),  # type: ignore[arg-type]
+    )
+
+    runner.poll_and_process(_identity())
+
+    assert client.failures == ["[redacted-token] backup exploded"]
+    assert [event["event_type"] for event in client.audit_events] == [
+        "agent.job.polled",
+        "agent.job.started",
+        "agent.backup.started",
+        "agent.backup.failed",
+        "agent.job.failed",
+    ]
+    assert client.audit_events[3]["metadata"]["error_message"] == "[redacted-token] backup exploded"
+    assert all(event["correlation_id"] == "corr-backup-failure-1" for event in client.audit_events)
+
+
 def test_restore_job_emits_restore_failure_audit_event() -> None:
     job_id = str(uuid4())
     backup_run_id = uuid4()
@@ -406,6 +509,7 @@ def test_restore_job_emits_restore_failure_audit_event() -> None:
         "agent.restore.failed",
         "agent.job.failed",
     ]
+    assert client.audit_events[3]["metadata"]["error_message"] == "[redacted-token] restore exploded"
     assert all(event["correlation_id"] == "corr-restore-1" for event in client.audit_events)
 
 
