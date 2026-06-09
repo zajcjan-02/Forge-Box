@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { getCurrentUser, logout } from "../../lib/auth-client";
 import { getAccessToken, getStoredCurrentUser } from "../../lib/auth-session";
 import type { AuthUser } from "../../lib/auth-types";
+import { FORGEBOX_DASHBOARD_DESCRIPTION, FORGEBOX_STAGE_LABEL } from "../../lib/forgebox-meta";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 
@@ -95,11 +96,11 @@ export function AppShell({ children }: AppShellProps) {
                 ForgeBox
               </Link>
               <p className="max-w-xs text-sm text-slate-400">
-                Developer infrastructure dashboard for templates, secrets, nodes, agents, jobs, deployments, and backups.
+                {FORGEBOX_DASHBOARD_DESCRIPTION}
               </p>
             </div>
             <div className="flex gap-2 lg:flex-col lg:items-start">
-              <Badge variant="accent">Stage 14</Badge>
+              <Badge variant="accent">{FORGEBOX_STAGE_LABEL}</Badge>
               <Badge variant="success">Auth Required</Badge>
             </div>
           </div>

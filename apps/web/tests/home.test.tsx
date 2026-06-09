@@ -20,7 +20,7 @@ describe("HomePage", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Stage 7 adds a curated built-in app template catalog/i),
+      screen.getByText(/Operator control plane for audit activity, templates, secrets, nodes, agents, jobs, deployments, backups, restores, and gateway routes\./i),
     ).toBeInTheDocument();
     expect(screen.getByText("App Templates")).toBeInTheDocument();
     expect(screen.getByText("Nodes")).toBeInTheDocument();

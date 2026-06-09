@@ -1,3 +1,3 @@
 # ForgeBox API
 
-Stage 3 backend for the ForgeBox control plane, including local node monitoring, agent join tokens, agent registration, heartbeat APIs, and authenticated agent metric ingestion.
+Stage 15E backend for the ForgeBox control plane, including auth, authorization, audit events, templates, secrets, deployments, gateway routes, backups, restores, and agent callbacks.

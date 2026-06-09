@@ -1,0 +1,4 @@
+interface:
+  display_name: "Three-Pass Bug Refactor"
+  short_description: "Three-pass repo audit and refactor workflow"
+  default_prompt: "Use $three-pass-bug-refactor to audit this repository with three bug/refactor loops and inspect warnings."

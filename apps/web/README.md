@@ -1,3 +1,3 @@
 # ForgeBox Web
 
-Stage 3 frontend shell for ForgeBox, including `/nodes`, `/nodes/[id]`, `/agents`, and `/agents/[id]` with remote node metric visibility.
+Stage 15E web UI for ForgeBox, including auth-gated operator views for templates, secrets, nodes, agents, jobs, deployments, gateway routes, backups, restores, and audit activity.

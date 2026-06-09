@@ -4,6 +4,7 @@ import { BackendStatus } from "../components/backend-status";
 import { PageHeader } from "../components/layout/PageHeader";
 import { Card } from "../components/ui/Card";
 import { fetchSystemInfo } from "../lib/api";
+import { FORGEBOX_DASHBOARD_DESCRIPTION } from "../lib/forgebox-meta";
 
 export default async function HomePage() {
   const systemInfo = await fetchSystemInfo();
@@ -12,7 +13,7 @@ export default async function HomePage() {
     <div className="space-y-6">
       <PageHeader
         title="ForgeBox"
-        description="Stage 7 adds a curated built-in app template catalog while preserving the existing operator dashboard for nodes, agents, jobs, and deployments."
+        description={FORGEBOX_DASHBOARD_DESCRIPTION}
       />
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
         {[
