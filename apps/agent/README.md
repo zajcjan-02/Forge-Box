@@ -1,3 +1,3 @@
 # ForgeBox Agent
 
-Stage 15E agent for ForgeBox, including registration, heartbeat/metrics, allowlisted runtime actions, deployment execution context, backup/restore flows, and agent-side audit submission.
+Current ForgeBox agent, including registration, heartbeat and metrics, allowlisted runtime actions, deployment execution context, backup and restore flows, agent-side audit submission, and Stage 16A health contract scaffolding.

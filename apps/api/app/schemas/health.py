@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -11,7 +12,9 @@ from app.audit.contracts import (
     AUDIT_MESSAGE_MAX_LENGTH,
     sanitize_audit_message,
     sanitize_audit_optional_text,
+    validate_audit_actor_type,
     validate_audit_reference,
+    validate_audit_severity,
 )
 from app.health.contracts import (
     HEALTH_STATUS_UNKNOWN,
@@ -404,6 +407,355 @@ class AlertSilence(BaseModel):
             field_name="reason",
             max_length=AUDIT_MESSAGE_MAX_LENGTH,
         )
+
+
+class HealthSnapshotRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    target_type: str
+    target_id: UUID
+    status: str
+    summary: str | None = None
+    observed_at: datetime
+    created_at: datetime
+    source: str
+    metadata: dict[str, object] = Field(default_factory=dict, validation_alias="metadata_json")
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _validate_status(cls, value: object) -> str:
+        return validate_health_status(value)
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def _validate_source(cls, value: object) -> str:
+        return validate_alert_source(value)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _validate_summary(cls, value: object) -> str | None:
+        return sanitize_audit_optional_text(
+            value,
+            field_name="summary",
+            max_length=AUDIT_MESSAGE_MAX_LENGTH,
+        )
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_incident_payload(value)
+
+
+class AlertRuleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    rule_type: str
+    severity: str
+    target_type: str
+    target_id: UUID | None = None
+    enabled: bool = True
+    threshold: dict[str, object] = Field(default_factory=dict)
+    cooldown_seconds: int = 300
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _validate_name(cls, value: object) -> str:
+        sanitized = sanitize_audit_optional_text(value, field_name="name", max_length=255)
+        if sanitized is None:
+            raise ValueError("name is required.")
+        return sanitized
+
+    @field_validator("rule_type", mode="before")
+    @classmethod
+    def _validate_rule_type(cls, value: object) -> str:
+        return validate_alert_rule_type(value)
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _validate_severity(cls, value: object) -> str:
+        return validate_alert_severity(value)
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("enabled", mode="before")
+    @classmethod
+    def _validate_enabled(cls, value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("enabled must be a boolean.")
+        return value
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def _validate_threshold(cls, value: object) -> dict[str, object]:
+        return validate_probe_definition_shape(value)
+
+    @field_validator("cooldown_seconds", mode="before")
+    @classmethod
+    def _validate_cooldown_seconds(cls, value: object) -> int:
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("cooldown_seconds must be an integer.")
+        if value < 0:
+            raise ValueError("cooldown_seconds must be greater than or equal to 0.")
+        return value
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_alert_payload(value)
+
+
+class AlertRuleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    severity: str | None = None
+    enabled: bool | None = None
+    threshold: dict[str, object] | None = None
+    cooldown_seconds: int | None = None
+    metadata: dict[str, object] | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _validate_name(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        sanitized = sanitize_audit_optional_text(value, field_name="name", max_length=255)
+        if sanitized is None:
+            raise ValueError("name is required.")
+        return sanitized
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _validate_severity(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return validate_alert_severity(value)
+
+    @field_validator("enabled", mode="before")
+    @classmethod
+    def _validate_enabled(cls, value: object) -> bool | None:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("enabled must be a boolean.")
+        return value
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def _validate_threshold(cls, value: object) -> dict[str, object] | None:
+        if value is None:
+            return None
+        return validate_probe_definition_shape(value)
+
+    @field_validator("cooldown_seconds", mode="before")
+    @classmethod
+    def _validate_cooldown_seconds(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("cooldown_seconds must be an integer.")
+        if value < 0:
+            raise ValueError("cooldown_seconds must be greater than or equal to 0.")
+        return value
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object] | None:
+        if value is None:
+            return None
+        return redact_alert_payload(value)
+
+    @model_validator(mode="after")
+    def _validate_non_empty_patch(self) -> "AlertRuleUpdateRequest":
+        if (
+            self.name is None
+            and self.severity is None
+            and self.enabled is None
+            and self.threshold is None
+            and self.cooldown_seconds is None
+            and self.metadata is None
+        ):
+            raise ValueError("At least one alert rule field must be provided.")
+        return self
+
+
+class AlertRuleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    rule_type: str
+    severity: str
+    target_type: str
+    target_id: UUID | None = None
+    enabled: bool
+    threshold: dict[str, object] = Field(default_factory=dict, validation_alias="threshold_json")
+    cooldown_seconds: int
+    created_by_user_id: UUID | None = None
+    created_at: datetime
+    updated_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict, validation_alias="metadata_json")
+
+    @field_validator("rule_type", mode="before")
+    @classmethod
+    def _validate_rule_type(cls, value: object) -> str:
+        return validate_alert_rule_type(value)
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _validate_severity(cls, value: object) -> str:
+        return validate_alert_severity(value)
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("threshold", mode="before")
+    @classmethod
+    def _validate_threshold(cls, value: object) -> dict[str, object]:
+        return validate_probe_definition_shape(value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_alert_payload(value)
+
+
+class IncidentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    rule_id: UUID | None = None
+    target_type: str
+    target_id: UUID
+    severity: str
+    status: str
+    title: str
+    summary: str | None = None
+    first_seen_at: datetime
+    last_seen_at: datetime
+    acknowledged_at: datetime | None = None
+    resolved_at: datetime | None = None
+    closed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict, validation_alias="metadata_json")
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _validate_severity(cls, value: object) -> str:
+        return validate_alert_severity(value)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _validate_status(cls, value: object) -> str:
+        return validate_incident_status(value)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _validate_title(cls, value: object) -> str:
+        return sanitize_audit_message(value)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _validate_summary(cls, value: object) -> str | None:
+        return sanitize_audit_optional_text(
+            value,
+            field_name="summary",
+            max_length=AUDIT_MESSAGE_MAX_LENGTH,
+        )
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_incident_payload(value)
+
+
+class IncidentEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    incident_id: UUID
+    event_type: str
+    level: str
+    message: str
+    actor_type: str
+    actor_id: str | None = None
+    created_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict, validation_alias="metadata_json")
+
+    @field_validator("event_type", mode="before")
+    @classmethod
+    def _validate_event_type(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("event_type must be a string.")
+        candidate = value.strip()
+        if not candidate:
+            raise ValueError("event_type is required.")
+        return candidate
+
+    @field_validator("level", mode="before")
+    @classmethod
+    def _validate_level(cls, value: object) -> str:
+        return validate_audit_severity(value)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _validate_message(cls, value: object) -> str:
+        return sanitize_audit_message(value)
+
+    @field_validator("actor_type", mode="before")
+    @classmethod
+    def _validate_actor_type(cls, value: object) -> str:
+        return validate_audit_actor_type(value)
+
+    @field_validator("actor_id", mode="before")
+    @classmethod
+    def _validate_actor_id(cls, value: object) -> str | None:
+        return validate_audit_reference(value, field_name="actor_id")
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_incident_payload(value)
+
+
+class IncidentActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str | None = None
+    metadata: dict[str, object] | None = None
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _validate_message(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        return sanitize_audit_message(value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object] | None:
+        if value is None:
+            return None
+        return redact_incident_payload(value)
 
 
 def _validate_json_object(value: object, *, field_name: str) -> dict[str, object]:

@@ -13,6 +13,9 @@ from app.audit.contracts import (
     AUDIT_ACTOR_TYPE_USER,
     AUDIT_ACTOR_TYPES,
     AUDIT_CORRELATION_ID_HEADER,
+    AUDIT_EVENT_INCIDENT_ACKNOWLEDGED,
+    AUDIT_EVENT_INCIDENT_CLOSED,
+    AUDIT_EVENT_INCIDENT_RESOLVED,
     AUDIT_EVENT_TYPE_PATTERN,
     AUDIT_EVENT_TYPES,
     AUDIT_METADATA_MAX_BYTES,
@@ -33,6 +36,7 @@ from app.audit.contracts import (
     AUDIT_RESOURCE_TYPE_BACKUP_RUN,
     AUDIT_RESOURCE_TYPE_DEPLOYMENT,
     AUDIT_RESOURCE_TYPE_GATEWAY_ROUTE,
+    AUDIT_RESOURCE_TYPE_INCIDENT,
     AUDIT_RESOURCE_TYPE_JOB,
     AUDIT_RESOURCE_TYPE_NODE,
     AUDIT_RESOURCE_TYPE_RESTORE_RUN,
@@ -51,6 +55,7 @@ from app.audit.contracts import (
     BACKUP_AND_RESTORE_AUDIT_EVENT_TYPES,
     DEPLOYMENT_AUDIT_EVENT_TYPES,
     GATEWAY_AUDIT_EVENT_TYPES,
+    HEALTH_AUDIT_EVENT_TYPES,
     JOB_AUDIT_EVENT_TYPES,
     REDACTED_SECRET_VALUE,
     SECRET_AUDIT_EVENT_TYPES,
@@ -84,6 +89,7 @@ def test_resource_type_constants_exist() -> None:
         AUDIT_RESOURCE_TYPE_BACKUP_POLICY,
         AUDIT_RESOURCE_TYPE_BACKUP_RUN,
         AUDIT_RESOURCE_TYPE_RESTORE_RUN,
+        AUDIT_RESOURCE_TYPE_INCIDENT,
         AUDIT_RESOURCE_TYPE_SECRET,
         AUDIT_RESOURCE_TYPE_USER,
         AUDIT_RESOURCE_TYPE_SESSION,
@@ -166,6 +172,9 @@ def test_event_type_taxonomy_exists_and_follows_naming_convention() -> None:
         "restore.run_created",
         "restore.run_completed",
         "restore.run_failed",
+        "incident.acknowledged",
+        "incident.resolved",
+        "incident.closed",
         "gateway_route.created",
         "gateway_route.applied",
         "gateway_route.disabled",
@@ -181,6 +190,7 @@ def test_event_type_taxonomy_exists_and_follows_naming_convention() -> None:
     assert DEPLOYMENT_AUDIT_EVENT_TYPES <= AUDIT_EVENT_TYPES
     assert BACKUP_AND_RESTORE_AUDIT_EVENT_TYPES <= AUDIT_EVENT_TYPES
     assert GATEWAY_AUDIT_EVENT_TYPES <= AUDIT_EVENT_TYPES
+    assert HEALTH_AUDIT_EVENT_TYPES <= AUDIT_EVENT_TYPES
     assert all(AUDIT_EVENT_TYPE_PATTERN.fullmatch(event_type) for event_type in AUDIT_EVENT_TYPES)
 
 

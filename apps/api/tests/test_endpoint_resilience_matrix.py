@@ -27,6 +27,13 @@ from app.services.auth import create_user
 from app.services.app_templates import create_template_deployment_job
 from app.services.deployments import create_pending_smoke_deployment, mark_deployment_status
 from app.services.gateway_runtime import GatewayHealth
+from app.services.health_service import (
+    acknowledge_incident as acknowledge_incident_service,
+    close_incident as close_incident_service,
+    create_incident,
+    record_health_snapshot,
+    resolve_incident as resolve_incident_service,
+)
 from app.services.local_node import ensure_local_node
 from app.services.metrics_collector import LocalMetricData
 from app.services.node_host_info import HostInfoData, upsert_node_host_info
@@ -171,6 +178,11 @@ def _assert_json_none(_: MatrixContext, response: Response, __: PreparedRequest)
     assert response.json() is None
 
 
+def _assert_no_content(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+    assert response.status_code == 204
+    assert response.content == b""
+
+
 def _assert_bad_request(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
     body = response.json()
     assert isinstance(body, dict)
@@ -183,6 +195,134 @@ def _assert_health_live(_: MatrixContext, response: Response, __: PreparedReques
 
 def _assert_health_ready(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
     assert response.json() == {"status": "ok", "database": "connected"}
+
+
+def _assert_health_snapshot_read(
+    expected_status: str | None = None,
+    *,
+    expected_target_type: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in ("id", "target_type", "target_id", "status", "observed_at", "created_at", "source", "metadata"):
+            assert key in body
+        if expected_status is not None:
+            assert body["status"] == expected_status
+        if expected_target_type is not None:
+            assert body["target_type"] == expected_target_type
+        assert isinstance(body["metadata"], dict)
+
+    return _assert
+
+
+def _assert_health_snapshot_list(
+    *,
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    expected_first_status: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        if body and expected_first_status is not None:
+            assert body[0]["status"] == expected_first_status
+
+    return _assert
+
+
+def _assert_alert_rule(expected_enabled: bool, *, expected_rule_type: str | None = None) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in (
+            "id",
+            "name",
+            "rule_type",
+            "severity",
+            "target_type",
+            "enabled",
+            "threshold",
+            "cooldown_seconds",
+            "metadata",
+        ):
+            assert key in body
+        assert body["enabled"] is expected_enabled
+        if expected_rule_type is not None:
+            assert body["rule_type"] == expected_rule_type
+        assert isinstance(body["metadata"], dict)
+
+    return _assert
+
+
+def _assert_alert_rule_list(
+    *,
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    expected_enabled: bool | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        if body and expected_enabled is not None:
+            assert all(item["enabled"] is expected_enabled for item in body)
+
+    return _assert
+
+
+def _assert_incident_read(expected_status: str) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in ("id", "target_type", "target_id", "severity", "status", "title", "metadata", "created_at"):
+            assert key in body
+        assert body["status"] == expected_status
+        assert isinstance(body["metadata"], dict)
+
+    return _assert
+
+
+def _assert_incident_list(
+    *,
+    min_length: int | None = None,
+    exact_length: int | None = None,
+    expected_status: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        if min_length is not None:
+            assert len(body) >= min_length
+        if exact_length is not None:
+            assert len(body) == exact_length
+        if body and expected_status is not None:
+            assert body[0]["status"] == expected_status
+
+    return _assert
+
+
+def _assert_incident_event_list(
+    expected_length: int,
+    *,
+    expected_last_event_type: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, list)
+        assert len(body) == expected_length
+        assert all(isinstance(item, dict) for item in body)
+        if expected_last_event_type is not None:
+            assert body[-1]["event_type"] == expected_last_event_type
+
+    return _assert
 
 
 def _assert_system_info(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
@@ -1256,6 +1396,119 @@ class MatrixContext:
         assert response.status_code == 201
         return response.json()
 
+    def create_alert_rule_api(
+        self,
+        *,
+        target_type: str,
+        target_id: UUID | str | None,
+        rule_type: str = "agent_stale",
+        severity: str = "warning",
+        name: str | None = None,
+        threshold: Mapping[str, Any] | None = None,
+        cooldown_seconds: int = 300,
+        enabled: bool = True,
+        metadata: Mapping[str, Any] | None = None,
+        json: Any = UNSET,
+    ) -> dict[str, Any]:
+        payload: Any = json
+        if payload is UNSET:
+            payload = {
+                "name": name or self.unique("alert-rule"),
+                "rule_type": rule_type,
+                "severity": severity,
+                "target_type": target_type,
+                "target_id": str(target_id) if target_id is not None else None,
+                "enabled": enabled,
+                "threshold": dict(threshold or {"stale_after_seconds": 120}),
+                "cooldown_seconds": cooldown_seconds,
+                "metadata": dict(metadata or {}),
+            }
+        response = self.client.post("/api/v1/alert-rules", json=payload)
+        assert response.status_code == 201
+        return response.json()
+
+    def add_health_snapshot(
+        self,
+        *,
+        target_type: str,
+        target_id: UUID | str,
+        status: str = "healthy",
+        summary: str | None = None,
+        source: str = "agent",
+        metadata: Mapping[str, Any] | None = None,
+        observed_at: datetime | None = None,
+    ) -> Any:
+        return record_health_snapshot(
+            self.db_session,
+            target_type=target_type,
+            target_id=target_id,
+            status=status,
+            summary=summary or f"{target_type} health {status}",
+            source=source,
+            metadata=metadata,
+            observed_at=observed_at,
+        )
+
+    def create_incident_direct(
+        self,
+        *,
+        rule_id: UUID | str | None = None,
+        target_type: str | None = None,
+        target_id: UUID | str | None = None,
+        severity: str | None = None,
+        title: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Any:
+        return create_incident(
+            self.db_session,
+            rule_id=rule_id,
+            target_type=target_type,
+            target_id=target_id,
+            severity=severity,
+            title=title or self.unique("incident"),
+            metadata=metadata or {"plain": "ok"},
+        )
+
+    def prepare_incident(
+        self,
+        *,
+        status: Literal["open", "acknowledged", "resolved", "closed"] = "open",
+    ) -> tuple[AgentFixture, dict[str, Any], Any]:
+        agent = self.create_agent_direct()
+        rule = self.create_alert_rule_api(target_type="agent", target_id=agent.id)
+        incident = self.create_incident_direct(rule_id=rule["id"], title=self.unique("incident"))
+
+        if status == "acknowledged":
+            acknowledge_incident_service(
+                self.db_session,
+                incident_id=incident.id,
+                actor_type="system",
+                actor_id=None,
+            )
+        elif status == "resolved":
+            resolve_incident_service(
+                self.db_session,
+                incident_id=incident.id,
+                actor_type="system",
+                actor_id=None,
+            )
+        elif status == "closed":
+            resolve_incident_service(
+                self.db_session,
+                incident_id=incident.id,
+                actor_type="system",
+                actor_id=None,
+            )
+            close_incident_service(
+                self.db_session,
+                incident_id=incident.id,
+                actor_type="system",
+                actor_id=None,
+            )
+
+        self.db_session.refresh(incident)
+        return agent, rule, incident
+
     def create_backup_run_api(self, *, policy_id: UUID | str, json: Any = UNSET) -> dict[str, Any]:
         path = f"/api/v1/backup-policies/{policy_id}/runs"
         kwargs: dict[str, Any] = {}
@@ -1808,6 +2061,819 @@ def _health_specs() -> list[EndpointSpec]:
                     "bad_request",
                     400,
                     lambda ctx: _request("/api/v1/health/ready", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+    ]
+
+
+def _health_state_specs() -> list[EndpointSpec]:
+    return [
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/health/snapshots",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/health/snapshots", params={"limit": 50}),
+                    _assert_health_snapshot_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "single_snapshot",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(target_type="agent", target_id=agent.id, status="healthy"),
+                        _request(
+                            "/api/v1/health/snapshots",
+                            params={"target_type": "agent", "target_id": str(agent.id), "limit": 50},
+                        ),
+                    )[2],
+                    _assert_health_snapshot_list(min_length=1, expected_first_status="healthy"),
+                ),
+                EndpointCase(
+                    "latest_first",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(
+                            target_type="agent",
+                            target_id=agent.id,
+                            status="degraded",
+                            observed_at=datetime(2026, 6, 11, 11, 0, tzinfo=UTC),
+                        ),
+                        ctx.add_health_snapshot(
+                            target_type="agent",
+                            target_id=agent.id,
+                            status="healthy",
+                            observed_at=datetime(2026, 6, 11, 11, 5, tzinfo=UTC),
+                        ),
+                        _request(
+                            "/api/v1/health/snapshots",
+                            params={"target_type": "agent", "target_id": str(agent.id), "limit": 50},
+                        ),
+                    )[3],
+                    _assert_health_snapshot_list(min_length=2, expected_first_status="healthy"),
+                ),
+                EndpointCase(
+                    "invalid_target_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/health/snapshots",
+                        params={"target_type": "agent", "target_id": "not-a-uuid"},
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/health/snapshots", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/health/targets/{target_type}/{target_id}/latest",
+            cases=[
+                EndpointCase(
+                    "healthy_snapshot",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(target_type="agent", target_id=agent.id, status="healthy"),
+                        _request(f"/api/v1/health/targets/agent/{agent.id}/latest"),
+                    )[2],
+                    _assert_health_snapshot_read("healthy", expected_target_type="agent"),
+                ),
+                EndpointCase(
+                    "degraded_snapshot",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(target_type="agent", target_id=agent.id, status="degraded"),
+                        _request(f"/api/v1/health/targets/agent/{agent.id}/latest"),
+                    )[2],
+                    _assert_health_snapshot_read("degraded", expected_target_type="agent"),
+                ),
+                EndpointCase(
+                    "latest_of_multiple",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(
+                            target_type="agent",
+                            target_id=agent.id,
+                            status="healthy",
+                            observed_at=datetime(2026, 6, 11, 11, 0, tzinfo=UTC),
+                        ),
+                        ctx.add_health_snapshot(
+                            target_type="agent",
+                            target_id=agent.id,
+                            status="unhealthy",
+                            observed_at=datetime(2026, 6, 11, 11, 10, tzinfo=UTC),
+                        ),
+                        _request(f"/api/v1/health/targets/agent/{agent.id}/latest"),
+                    )[3],
+                    _assert_health_snapshot_read("unhealthy", expected_target_type="agent"),
+                ),
+                EndpointCase(
+                    "invalid_target_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        _invalid_uuid_path("/api/v1/health/targets/{target_type}/{target_id}/latest")
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.add_health_snapshot(target_type="agent", target_id=agent.id, status="healthy"),
+                        _request(f"/api/v1/health/targets/agent/{agent.id}/latest", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/alert-rules",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/alert-rules", params={"limit": 50}),
+                    _assert_alert_rule_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "single_rule",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request("/api/v1/alert-rules", params={"limit": 50}),
+                    )[2],
+                    _assert_alert_rule_list(min_length=1),
+                ),
+                EndpointCase(
+                    "filter_disabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        ctx.client.patch(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False}),
+                        _request("/api/v1/alert-rules", params={"enabled": "false", "limit": 50}),
+                    )[3],
+                    _assert_alert_rule_list(min_length=1, expected_enabled=False),
+                ),
+                EndpointCase(
+                    "invalid_target_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/alert-rules", params={"target_id": "not-a-uuid"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/alert-rules", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/alert-rules",
+            cases=[
+                EndpointCase(
+                    "agent_stale",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/alert-rules",
+                            json={
+                                "name": ctx.unique("alert-rule"),
+                                "rule_type": "agent_stale",
+                                "severity": "warning",
+                                "target_type": "agent",
+                                "target_id": str(agent.id),
+                                "threshold": {"stale_after_seconds": 120},
+                                "cooldown_seconds": 300,
+                            },
+                        ),
+                    )[1],
+                    _assert_alert_rule(True, expected_rule_type="agent_stale"),
+                ),
+                EndpointCase(
+                    "node_cpu_high",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/alert-rules",
+                            json={
+                                "name": ctx.unique("alert-rule"),
+                                "rule_type": "node_cpu_high",
+                                "severity": "critical",
+                                "target_type": "node",
+                                "target_id": str(agent.node_id),
+                                "threshold": {"percent": 90},
+                                "cooldown_seconds": 300,
+                            },
+                        ),
+                    )[1],
+                    _assert_alert_rule(True, expected_rule_type="node_cpu_high"),
+                ),
+                EndpointCase(
+                    "node_disk_high",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/alert-rules",
+                            json={
+                                "name": ctx.unique("alert-rule"),
+                                "rule_type": "node_disk_high",
+                                "severity": "warning",
+                                "target_type": "node",
+                                "target_id": str(agent.node_id),
+                                "threshold": {"percent": 95},
+                                "cooldown_seconds": 600,
+                            },
+                        ),
+                    )[1],
+                    _assert_alert_rule(True, expected_rule_type="node_disk_high"),
+                ),
+                EndpointCase(
+                    "invalid_target_type",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/alert-rules",
+                        json={
+                            "name": ctx.unique("alert-rule"),
+                            "rule_type": "agent_stale",
+                            "severity": "warning",
+                            "target_type": "external_url",
+                            "target_id": str(uuid4()),
+                            "threshold": {"stale_after_seconds": 120},
+                            "cooldown_seconds": 300,
+                        },
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "dangerous_threshold",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/alert-rules",
+                            json={
+                                "name": ctx.unique("alert-rule"),
+                                "rule_type": "agent_stale",
+                                "severity": "warning",
+                                "target_type": "agent",
+                                "target_id": str(agent.id),
+                                "threshold": {"command": "curl http://example.invalid"},
+                                "cooldown_seconds": 300,
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/alert-rules/{rule_id}",
+            cases=[
+                EndpointCase(
+                    "detail_enabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[2],
+                    _assert_alert_rule(True),
+                ),
+                EndpointCase(
+                    "detail_disabled",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        ctx.client.patch(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False}),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[3],
+                    _assert_alert_rule(False),
+                ),
+                EndpointCase(
+                    "detail_node_rule",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(
+                            target_type="node",
+                            target_id=agent.node_id,
+                            rule_type="node_cpu_high",
+                            threshold={"percent": 90},
+                        ),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[2],
+                    _assert_alert_rule(True, expected_rule_type="node_cpu_high"),
+                ),
+                EndpointCase(
+                    "invalid_rule_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/alert-rules/{rule_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="PATCH",
+            path_template="/api/v1/alert-rules/{rule_id}",
+            cases=[
+                EndpointCase(
+                    "disable_rule",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False}),
+                    )[2],
+                    _assert_alert_rule(False),
+                ),
+                EndpointCase(
+                    "re_enable_rule",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        ctx.client.patch(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False}),
+                        _request(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": True}),
+                    )[3],
+                    _assert_alert_rule(True),
+                ),
+                EndpointCase(
+                    "metadata_patch",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(
+                            f"/api/v1/alert-rules/{rule['id']}",
+                            json={"metadata": {"plain": "ok", "join_token": "fb_join_matrix_secret"}},
+                        ),
+                    )[2],
+                    _assert_alert_rule(True),
+                ),
+                EndpointCase(
+                    "invalid_rule_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        _invalid_uuid_path("/api/v1/alert-rules/{rule_id}"),
+                        json={"enabled": False},
+                    ),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_extra_field",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False, "path": "/etc"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="DELETE",
+            path_template="/api/v1/alert-rules/{rule_id}",
+            cases=[
+                EndpointCase(
+                    "enabled_rule",
+                    "success",
+                    204,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[2],
+                    _assert_no_content,
+                ),
+                EndpointCase(
+                    "already_disabled",
+                    "success",
+                    204,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        ctx.client.patch(f"/api/v1/alert-rules/{rule['id']}", json={"enabled": False}),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[3],
+                    _assert_no_content,
+                ),
+                EndpointCase(
+                    "node_rule",
+                    "success",
+                    204,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(
+                            target_type="node",
+                            target_id=agent.node_id,
+                            rule_type="node_cpu_high",
+                            threshold={"percent": 90},
+                        ),
+                        _request(f"/api/v1/alert-rules/{rule['id']}"),
+                    )[2],
+                    _assert_no_content,
+                ),
+                EndpointCase(
+                    "invalid_rule_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/alert-rules/{rule_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        rule := ctx.create_alert_rule_api(target_type="agent", target_id=agent.id),
+                        _request(f"/api/v1/alert-rules/{rule['id']}", params={"unexpected": "1"}),
+                    )[2],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/incidents",
+            cases=[
+                EndpointCase(
+                    "empty_list",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/incidents", params={"limit": 50}),
+                    _assert_incident_list(exact_length=0),
+                ),
+                EndpointCase(
+                    "open_incident",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request("/api/v1/incidents", params={"limit": 50}),
+                    )[1],
+                    _assert_incident_list(min_length=1, expected_status="open"),
+                ),
+                EndpointCase(
+                    "filter_closed",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="closed"),
+                        _request("/api/v1/incidents", params={"status": "closed", "limit": 50}),
+                    )[1],
+                    _assert_incident_list(min_length=1, expected_status="closed"),
+                ),
+                EndpointCase(
+                    "invalid_rule_id_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/incidents", params={"rule_id": "not-a-uuid"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_status_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/incidents", params={"status": "broken"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/incidents/{incident_id}",
+            cases=[
+                EndpointCase(
+                    "detail_open",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}"),
+                    )[1],
+                    _assert_incident_read("open"),
+                ),
+                EndpointCase(
+                    "detail_acknowledged",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="acknowledged"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}"),
+                    )[1],
+                    _assert_incident_read("acknowledged"),
+                ),
+                EndpointCase(
+                    "detail_closed",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="closed"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}"),
+                    )[1],
+                    _assert_incident_read("closed"),
+                ),
+                EndpointCase(
+                    "invalid_incident_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/incidents/{incident_id}")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="GET",
+            path_template="/api/v1/incidents/{incident_id}/events",
+            cases=[
+                EndpointCase(
+                    "open_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/events"),
+                    )[1],
+                    _assert_incident_event_list(1, expected_last_event_type="created"),
+                ),
+                EndpointCase(
+                    "acknowledged_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="acknowledged"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/events"),
+                    )[1],
+                    _assert_incident_event_list(2, expected_last_event_type="acknowledged"),
+                ),
+                EndpointCase(
+                    "closed_events",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="closed"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/events"),
+                    )[1],
+                    _assert_incident_event_list(3, expected_last_event_type="closed"),
+                ),
+                EndpointCase(
+                    "invalid_incident_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/incidents/{incident_id}/events")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/events", params={"unexpected": "1"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/incidents/{incident_id}/acknowledge",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/acknowledge"),
+                    )[1],
+                    _assert_incident_read("acknowledged"),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/acknowledge", json={}),
+                    )[1],
+                    _assert_incident_read("acknowledged"),
+                ),
+                EndpointCase(
+                    "metadata_body",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(
+                            f"/api/v1/incidents/{prepared[2].id}/acknowledge",
+                            json={"metadata": {"plain": "ok", "join_token": "fb_join_matrix_secret"}},
+                        ),
+                    )[1],
+                    _assert_incident_read("acknowledged"),
+                ),
+                EndpointCase(
+                    "invalid_incident_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/incidents/{incident_id}/acknowledge")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/acknowledge", json={"path": "/etc"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/incidents/{incident_id}/resolve",
+            cases=[
+                EndpointCase(
+                    "open_incident",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/resolve"),
+                    )[1],
+                    _assert_incident_read("resolved"),
+                ),
+                EndpointCase(
+                    "acknowledged_incident",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="acknowledged"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/resolve", json={}),
+                    )[1],
+                    _assert_incident_read("resolved"),
+                ),
+                EndpointCase(
+                    "custom_message",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(
+                            f"/api/v1/incidents/{prepared[2].id}/resolve",
+                            json={"message": "Incident resolved by operator."},
+                        ),
+                    )[1],
+                    _assert_incident_read("resolved"),
+                ),
+                EndpointCase(
+                    "invalid_incident_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/incidents/{incident_id}/resolve")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="open"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/resolve", json={"path": "/etc"}),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/incidents/{incident_id}/close",
+            cases=[
+                EndpointCase(
+                    "no_body",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="resolved"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/close"),
+                    )[1],
+                    _assert_incident_read("closed"),
+                ),
+                EndpointCase(
+                    "empty_body",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="resolved"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/close", json={}),
+                    )[1],
+                    _assert_incident_read("closed"),
+                ),
+                EndpointCase(
+                    "custom_message",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="resolved"),
+                        _request(
+                            f"/api/v1/incidents/{prepared[2].id}/close",
+                            json={"message": "Incident closed after review."},
+                        ),
+                    )[1],
+                    _assert_incident_read("closed"),
+                ),
+                EndpointCase(
+                    "invalid_incident_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(_invalid_uuid_path("/api/v1/incidents/{incident_id}/close")),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "unsafe_payload",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        prepared := ctx.prepare_incident(status="resolved"),
+                        _request(f"/api/v1/incidents/{prepared[2].id}/close", json={"path": "/etc"}),
+                    )[1],
                     _assert_bad_request,
                 ),
             ],
@@ -8064,6 +9130,7 @@ def _agent_restore_specs() -> list[EndpointSpec]:
 
 ENDPOINT_SPECS: list[EndpointSpec] = [
     *_health_specs(),
+    *_health_state_specs(),
     *_system_specs(),
     *_auth_specs(),
     *_join_token_specs(),

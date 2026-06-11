@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-
 from app.db.session import database_is_ready
 
 router = APIRouter(prefix="/health", tags=["health"])

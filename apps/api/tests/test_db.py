@@ -181,3 +181,61 @@ def test_stage14b_secret_table_exists_after_migration(configured_database: str) 
         "deleted_at",
         "metadata_json",
     } <= secret_columns
+
+
+def test_stage16b_health_tables_exist_after_migration(configured_database: str) -> None:
+    inspector = inspect(get_engine())
+    health_snapshot_columns = {column["name"] for column in inspector.get_columns("health_snapshots")}
+    alert_rule_columns = {column["name"] for column in inspector.get_columns("alert_rules")}
+    incident_columns = {column["name"] for column in inspector.get_columns("incidents")}
+    incident_event_columns = {column["name"] for column in inspector.get_columns("incident_events")}
+
+    assert inspector.has_table("health_snapshots") is True
+    assert inspector.has_table("alert_rules") is True
+    assert inspector.has_table("incidents") is True
+    assert inspector.has_table("incident_events") is True
+    assert {
+        "target_type",
+        "target_id",
+        "status",
+        "summary",
+        "observed_at",
+        "source",
+        "metadata_json",
+    } <= health_snapshot_columns
+    assert {
+        "name",
+        "rule_type",
+        "severity",
+        "target_type",
+        "target_id",
+        "enabled",
+        "threshold_json",
+        "cooldown_seconds",
+        "created_by_user_id",
+        "metadata_json",
+    } <= alert_rule_columns
+    assert {
+        "rule_id",
+        "target_type",
+        "target_id",
+        "severity",
+        "status",
+        "title",
+        "summary",
+        "first_seen_at",
+        "last_seen_at",
+        "acknowledged_at",
+        "resolved_at",
+        "closed_at",
+        "metadata_json",
+    } <= incident_columns
+    assert {
+        "incident_id",
+        "event_type",
+        "level",
+        "message",
+        "actor_type",
+        "actor_id",
+        "metadata_json",
+    } <= incident_event_columns

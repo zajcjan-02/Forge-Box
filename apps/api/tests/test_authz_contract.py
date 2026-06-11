@@ -1,5 +1,7 @@
 from app.core.authz import (
     PERMISSION_DEPLOYMENTS_MANAGE,
+    PERMISSION_HEALTH_MANAGE,
+    PERMISSION_HEALTH_READ,
     PERMISSION_JOBS_MANAGE,
     PERMISSION_RESTORES_MANAGE,
     PERMISSION_SECRETS_MANAGE,
@@ -21,6 +23,7 @@ def test_admin_has_all_known_permissions_via_wildcard() -> None:
 
 def test_operator_has_expected_manage_permissions() -> None:
     assert has_permission(ROLE_OPERATOR, PERMISSION_DEPLOYMENTS_MANAGE) is True
+    assert has_permission(ROLE_OPERATOR, PERMISSION_HEALTH_MANAGE) is True
     assert has_permission(ROLE_OPERATOR, PERMISSION_JOBS_MANAGE) is True
     assert has_permission(ROLE_OPERATOR, PERMISSION_RESTORES_MANAGE) is True
     assert has_permission(ROLE_OPERATOR, PERMISSION_SECRETS_MANAGE) is True
@@ -33,6 +36,7 @@ def test_operator_cannot_manage_users() -> None:
 def test_viewer_has_read_permissions_only() -> None:
     viewer_permissions = get_permissions_for_role(ROLE_VIEWER)
     assert viewer_permissions
+    assert PERMISSION_HEALTH_READ in viewer_permissions
     assert all(permission.endswith(".read") for permission in viewer_permissions)
 
 

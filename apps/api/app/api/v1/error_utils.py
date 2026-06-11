@@ -15,6 +15,7 @@ from app.services.gateway_exceptions import (
     GatewayRouteValidationError,
     GatewayUnavailableError,
 )
+from app.services.health_exceptions import HealthConflictError, HealthNotFoundError, HealthValidationError
 from app.services.restore_exceptions import RestoreConflictError, RestoreNotFoundError, RestoreValidationError
 from app.services.secret_exceptions import (
     SecretConfigurationError,
@@ -40,6 +41,7 @@ def raise_job_api_error(exc: Exception) -> None:
             AppTemplateNotFoundError,
             GatewayRouteNotFoundError,
             BackupNotFoundError,
+            HealthNotFoundError,
             RestoreNotFoundError,
             SecretNotFoundError,
         ),
@@ -60,6 +62,7 @@ def raise_job_api_error(exc: Exception) -> None:
             DeploymentConflictError,
             GatewayRouteConflictError,
             BackupConflictError,
+            HealthConflictError,
             RestoreConflictError,
             SecretConflictError,
         ),
@@ -73,6 +76,7 @@ def raise_job_api_error(exc: Exception) -> None:
             AppTemplateValidationError,
             GatewayRouteValidationError,
             BackupValidationError,
+            HealthValidationError,
             RestoreValidationError,
             SecretValidationError,
             AuditValidationError,
