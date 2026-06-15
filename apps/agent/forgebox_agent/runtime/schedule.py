@@ -26,10 +26,12 @@ class AgentLoopSchedule:
         *,
         heartbeat_interval_seconds: int,
         metrics_interval_seconds: int,
+        health_interval_seconds: int,
         job_poll_interval_seconds: int,
     ) -> None:
         self.heartbeat = LoopInterval(interval_seconds=heartbeat_interval_seconds)
         self.metrics = LoopInterval(interval_seconds=metrics_interval_seconds)
+        self.health = LoopInterval(interval_seconds=health_interval_seconds)
         self.job_poll = LoopInterval(interval_seconds=job_poll_interval_seconds)
 
     def next_sleep_seconds(self, now: float) -> float:
@@ -38,6 +40,7 @@ class AgentLoopSchedule:
             min(
                 self.heartbeat.seconds_until_due(now),
                 self.metrics.seconds_until_due(now),
+                self.health.seconds_until_due(now),
                 self.job_poll.seconds_until_due(now),
             ),
         )

@@ -1,4 +1,6 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +22,8 @@ from app.health.contracts import (
     validate_probe_definition_shape,
 )
 from app.schemas.health import AlertEvent, AlertRule, HealthCheck
+from app.services import health_service
+from app.services.health_exceptions import HealthValidationError
 
 
 def test_health_status_constants_are_accepted() -> None:
@@ -159,3 +163,49 @@ def test_alert_event_schema_redacts_sensitive_payload_keys() -> None:
     assert event.message == "Deployment alert for [redacted-token]"
     assert event.payload["plain"] == "ok"
     assert any(key.startswith("[redacted-key-") for key in event.payload)
+
+
+def test_ingest_agent_health_snapshots_validates_entire_batch_before_persisting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent_id = uuid4()
+    other_agent_id = uuid4()
+    recorded_snapshots: list[dict[str, object]] = []
+
+    monkeypatch.setattr(
+        health_service,
+        "authenticate_agent",
+        lambda db, *, agent_id, agent_token: SimpleNamespace(id=agent_id, node_id=uuid4()),
+    )
+
+    def fake_record_health_snapshot(db, **kwargs):
+        recorded_snapshots.append(kwargs)
+        return kwargs
+
+    monkeypatch.setattr(health_service, "record_health_snapshot", fake_record_health_snapshot)
+    monkeypatch.setattr(
+        health_service,
+        "evaluate_alert_rules",
+        lambda db, now=None: (_ for _ in ()).throw(AssertionError("evaluation should not run after validation fails")),
+    )
+
+    with pytest.raises(HealthValidationError, match="itself"):
+        health_service.ingest_agent_health_snapshots(
+            db=object(),
+            agent_id=agent_id,
+            agent_token="fb_agent_test",
+            snapshots=[
+                {
+                    "target_type": "agent",
+                    "target_id": str(agent_id),
+                    "status": "healthy",
+                },
+                {
+                    "target_type": "agent",
+                    "target_id": str(other_agent_id),
+                    "status": "healthy",
+                },
+            ],
+        )
+
+    assert recorded_snapshots == []

@@ -20,7 +20,9 @@ describe("HomePage", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Operator control plane for audit activity, templates, secrets, nodes, agents, jobs, deployments, backups, restores, and gateway routes\./i),
+      screen.getByText(
+        /Operator control plane for health, incidents, alert rules, templates, secrets, nodes, agents, jobs, deployments, backups, restores, and gateway routes\./i,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText("App Templates")).toBeInTheDocument();
     expect(screen.getByText("Nodes")).toBeInTheDocument();

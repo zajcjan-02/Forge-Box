@@ -6,6 +6,8 @@ const apiMocks = vi.hoisted(() => ({
   getNodeHostInfo: vi.fn(),
   getLatestNodeMetrics: vi.fn(),
   getRecentNodeMetrics: vi.fn(),
+  getLatestTargetHealth: vi.fn(),
+  getIncidents: vi.fn(),
 }));
 
 vi.mock("../lib/api", () => ({
@@ -14,6 +16,8 @@ vi.mock("../lib/api", () => ({
   getNodeHostInfo: apiMocks.getNodeHostInfo,
   getLatestNodeMetrics: apiMocks.getLatestNodeMetrics,
   getRecentNodeMetrics: apiMocks.getRecentNodeMetrics,
+  getLatestTargetHealth: apiMocks.getLatestTargetHealth,
+  getIncidents: apiMocks.getIncidents,
   fetchSystemInfo: vi.fn(async () => null),
 }));
 
@@ -110,6 +114,22 @@ describe("NodeDetailPage", () => {
         collected_at: "2026-05-22T13:05:00Z",
       },
     ]);
+    apiMocks.getLatestTargetHealth.mockResolvedValueOnce({
+      data: {
+        id: "health-1",
+        target_type: "node",
+        target_id: "11111111-1111-1111-1111-111111111111",
+        status: "healthy",
+        summary: "Node metrics are within thresholds.",
+        observed_at: "2026-05-22T13:06:00Z",
+        created_at: "2026-05-22T13:06:00Z",
+        source: "system",
+        metadata: {},
+      },
+      error: null,
+      status: 200,
+    });
+    apiMocks.getIncidents.mockResolvedValueOnce({ data: [], error: null, status: 200 });
 
     const page = await NodeDetailPage({
       params: Promise.resolve({ id: "11111111-1111-1111-1111-111111111111" }),
@@ -123,6 +143,8 @@ describe("NodeDetailPage", () => {
     expect(screen.getByRole("heading", { name: "Latest Metrics" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Recent Metrics" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Linked Agent / Source" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Latest Health" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Related Incidents" })).toBeInTheDocument();
     expect(screen.getByText("Environment hostname")).toBeInTheDocument();
     expect(screen.getByText("Container hostname")).toBeInTheDocument();
     expect(screen.queryByText(/^Hostname:/)).not.toBeInTheDocument();
@@ -198,6 +220,8 @@ describe("NodeDetailPage", () => {
     });
     apiMocks.getLatestNodeMetrics.mockResolvedValueOnce(null);
     apiMocks.getRecentNodeMetrics.mockResolvedValueOnce([]);
+    apiMocks.getLatestTargetHealth.mockResolvedValueOnce({ data: null, error: null, status: 200 });
+    apiMocks.getIncidents.mockResolvedValueOnce({ data: [], error: null, status: 200 });
 
     const page = await NodeDetailPage({
       params: Promise.resolve({ id: "33333333-3333-3333-3333-333333333333" }),
@@ -255,6 +279,8 @@ describe("NodeDetailPage", () => {
     apiMocks.getNodeHostInfo.mockResolvedValueOnce(null);
     apiMocks.getLatestNodeMetrics.mockResolvedValueOnce(null);
     apiMocks.getRecentNodeMetrics.mockResolvedValueOnce([]);
+    apiMocks.getLatestTargetHealth.mockResolvedValueOnce({ data: null, error: null, status: 200 });
+    apiMocks.getIncidents.mockResolvedValueOnce({ data: [], error: null, status: 200 });
 
     const page = await NodeDetailPage({
       params: Promise.resolve({ id: "55555555-5555-5555-5555-555555555555" }),

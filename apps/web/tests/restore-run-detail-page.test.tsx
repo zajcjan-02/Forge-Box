@@ -17,6 +17,30 @@ vi.mock("../lib/api", () => ({
   getDeployment: apiMocks.getDeployment,
   getJob: apiMocks.getJob,
   getAgent: apiMocks.getAgent,
+  getIncidents: vi.fn(async () => ({
+    data: [
+      {
+        id: "incident-1",
+        rule_id: "rule-1",
+        target_type: "restore_run",
+        target_id: "restore-1",
+        severity: "error",
+        status: "open",
+        title: "Restore failed: whoami-restored",
+        summary: "Latest restore run ended in failure.",
+        first_seen_at: "2026-05-31T09:01:00Z",
+        last_seen_at: "2026-05-31T09:02:00Z",
+        acknowledged_at: null,
+        resolved_at: null,
+        closed_at: null,
+        created_at: "2026-05-31T09:01:00Z",
+        updated_at: "2026-05-31T09:02:00Z",
+        metadata: {},
+      },
+    ],
+    error: null,
+    status: 200,
+  })),
   getRestoreRuns: vi.fn(async () => []),
   getAgents: vi.fn(async () => []),
   getNodes: vi.fn(async () => []),
@@ -199,6 +223,8 @@ describe("RestoreRunDetailPage", () => {
       "/jobs/job-1",
     );
     expect(screen.getByText("[redacted-token] restored deployment created.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Related Incidents" })).toBeInTheDocument();
+    expect(screen.getByText("Restore failed: whoami-restored")).toBeInTheDocument();
     expect(screen.getAllByText(/redacted-key/i).length).toBeGreaterThan(0);
     expect(screen.queryByText("fb_agent_secret")).not.toBeInTheDocument();
     expect(screen.queryByText("fb_join_secret")).not.toBeInTheDocument();

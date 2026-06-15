@@ -2,6 +2,8 @@ import Link from "next/link";
 
 import { BackupJobActionButton } from "../../../components/backup-job-action-button";
 import { DeploymentGatewayRoutes } from "../../../components/deployment-gateway-routes";
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
+import { LatestHealthCard } from "../../../components/health/LatestHealthCard";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import {
   RuntimeActionButtons,
@@ -20,6 +22,8 @@ import {
   getDeploymentEvents,
   getDeploymentJobs,
   getGatewayRoutes,
+  getIncidents,
+  getLatestTargetHealth,
 } from "../../../lib/api";
 import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
@@ -80,6 +84,10 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
     getGatewayRoutes({ deploymentId: id }),
     getBackupPolicies({ deploymentId: id, limit: 50 }),
     getBackupRuns({ deploymentId: id, limit: 10 }),
+  ]);
+  const [latestHealthResult, incidentsResult] = await Promise.all([
+    getLatestTargetHealth("deployment", id),
+    getIncidents({ targetType: "deployment", targetId: id, limit: 5 }),
   ]);
   const actions: RuntimeActionButtonConfig[] = [];
   const templateId = typeof deployment.metadata?.template_id === "string" ? deployment.metadata.template_id : null;
@@ -296,6 +304,24 @@ export default async function DeploymentDetailPage({ params }: DeploymentDetailP
         deploymentName={deployment.name}
         initialRoutes={gatewayRoutes}
       />
+      <div className="grid gap-6 xl:grid-cols-2">
+        <LatestHealthCard
+          title="Latest Health"
+          description="Most recent health snapshot reported for this managed deployment."
+          snapshot={latestHealthResult.data}
+          error={latestHealthResult.error}
+          emptyTitle="No deployment health snapshot yet."
+          emptyDescription="Deployment health appears here after the agent reports managed deployment status."
+        />
+        <IncidentSummaryCard
+          title="Related Incidents"
+          description="Incidents scoped to this deployment."
+          incidents={incidentsResult.data ?? []}
+          error={incidentsResult.error}
+          emptyTitle="No deployment incidents."
+          emptyDescription="Deployment incidents will appear here when alert evaluation opens them."
+        />
+      </div>
       <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
         <Card
           title="Backups"

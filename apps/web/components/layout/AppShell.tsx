@@ -14,6 +14,9 @@ import { Button } from "../ui/Button";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
+  { href: "/health", label: "Health" },
+  { href: "/incidents", label: "Incidents" },
+  { href: "/alert-rules", label: "Alert Rules" },
   { href: "/app-templates", label: "App Templates" },
   { href: "/secrets", label: "Secrets" },
   { href: "/nodes", label: "Nodes" },

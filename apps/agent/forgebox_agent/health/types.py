@@ -14,6 +14,7 @@ from forgebox_agent.health.safety import (
     validate_health_target_type,
     validate_probe_definition_shape,
 )
+from forgebox_agent.security import sanitize_text
 from forgebox_agent.templates import validate_template_deployment_name
 
 HealthStatusValue = Literal[
@@ -76,11 +77,85 @@ class HealthSnapshot(BaseModel):
         return _validate_json_object(value, field_name="details")
 
 
+class AgentHealthCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str
+    agent_version: str
+    uptime_seconds: int | None = None
+    heartbeat_age_seconds: int | None = None
+
+    @field_validator("agent_id", mode="before")
+    @classmethod
+    def _validate_agent_id(cls, value: object) -> str | None:
+        validated = sanitize_audit_reference(value, field_name="agent_id")
+        if validated is None:
+            raise ValueError("agent_id is required.")
+        return validated
+
+    @field_validator("agent_version", mode="before")
+    @classmethod
+    def _validate_agent_version(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("agent_version must be a string.")
+        candidate = sanitize_text(value).strip()
+        if not candidate:
+            raise ValueError("agent_version is required.")
+        return candidate
+
+    @field_validator("uptime_seconds", "heartbeat_age_seconds", mode="before")
+    @classmethod
+    def _validate_optional_non_negative_ints(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("health timing values must be integers.")
+        if value < 0:
+            raise ValueError("health timing values must be greater than or equal to 0.")
+        return value
+
+
+class ManagedDeploymentHealthTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deployment_id: str
+    deployment_name: str
+    runtime_deployment_id: str | None = None
+    template_id: str | None = None
+    probe_definition: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("deployment_id", mode="before")
+    @classmethod
+    def _validate_deployment_id(cls, value: object) -> str | None:
+        validated = sanitize_audit_reference(value, field_name="deployment_id")
+        if validated is None:
+            raise ValueError("deployment_id is required.")
+        return validated
+
+    @field_validator("deployment_name")
+    @classmethod
+    def _validate_deployment_name(cls, value: str) -> str:
+        validate_template_deployment_name(value)
+        return value.strip()
+
+    @field_validator("runtime_deployment_id", "template_id", mode="before")
+    @classmethod
+    def _validate_optional_identifiers(cls, value: object) -> str | None:
+        return sanitize_audit_reference(value, field_name="deployment_health_identifier")
+
+    @field_validator("probe_definition", mode="before")
+    @classmethod
+    def _validate_probe_definition(cls, value: object) -> dict[str, Any]:
+        return validate_probe_definition_shape(value)
+
+
 class DeploymentHealthCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     deployment_id: str
     deployment_name: str
+    runtime_deployment_id: str | None = None
+    template_id: str | None = None
     target_type: Literal["deployment"] = HEALTH_TARGET_TYPE_DEPLOYMENT
     probe_definition: dict[str, Any] = Field(default_factory=dict)
 
@@ -95,7 +170,13 @@ class DeploymentHealthCheckRequest(BaseModel):
     @field_validator("deployment_name")
     @classmethod
     def _validate_deployment_name(cls, value: str) -> str:
-        return validate_template_deployment_name(value)
+        validate_template_deployment_name(value)
+        return value.strip()
+
+    @field_validator("runtime_deployment_id", "template_id", mode="before")
+    @classmethod
+    def _validate_optional_identifiers(cls, value: object) -> str | None:
+        return sanitize_audit_reference(value, field_name="deployment_runtime_identifier")
 
     @field_validator("target_type", mode="before")
     @classmethod

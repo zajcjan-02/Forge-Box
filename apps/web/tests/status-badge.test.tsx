@@ -9,7 +9,7 @@ describe("StatusBadge", () => {
     expect(screen.getByText("running")).toBeInTheDocument();
   });
 
-  it.each(["pending", "active", "disabled", "failed", "removed"])(
+  it.each(["pending", "active", "disabled", "failed", "removed", "healthy", "degraded", "open", "resolved"])(
     "renders gateway route status %s",
     (status) => {
       render(<StatusBadge status={status} />);

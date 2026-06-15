@@ -17,10 +17,30 @@ from app.schemas.app_template import (
     AgentTemplateDeploymentExecutionContextRead,
     AgentTemplateDeploymentExecutionContextRequest,
 )
+from app.schemas.health import AgentDeploymentHealthTargetsResponse
+from app.schemas.job import AgentAuthRequest
 from app.services.deployments import get_deployment
 from app.services.app_templates import get_agent_template_deployment_execution_context
+from app.services.health_service import list_agent_deployment_health_targets
 
 router = APIRouter(prefix="/agents/deployments", tags=["agent-deployments"])
+
+
+@router.post("/health-targets", response_model=AgentDeploymentHealthTargetsResponse)
+def list_agent_deployment_health_targets_endpoint(
+    payload: AgentAuthRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> AgentDeploymentHealthTargetsResponse:
+    try:
+        return AgentDeploymentHealthTargetsResponse(
+            targets=list_agent_deployment_health_targets(
+                db,
+                agent_id=payload.agent_id,
+                agent_token=payload.agent_token,
+            )
+        )
+    except Exception as exc:
+        raise_job_api_error(exc)
 
 
 @router.post("/{deployment_id}/execution-context", response_model=AgentTemplateDeploymentExecutionContextRead)

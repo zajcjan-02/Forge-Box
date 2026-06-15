@@ -66,6 +66,9 @@ describe("AppShell", () => {
     );
 
     expect(screen.getByRole("link", { name: "Dashboard" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Health" })).toHaveAttribute("href", "/health");
+    expect(screen.getByRole("link", { name: "Incidents" })).toHaveAttribute("href", "/incidents");
+    expect(screen.getByRole("link", { name: "Alert Rules" })).toHaveAttribute("href", "/alert-rules");
     expect(screen.getByRole("link", { name: "App Templates" })).toHaveAttribute("href", "/app-templates");
     expect(screen.getByRole("link", { name: "Secrets" })).toHaveAttribute("href", "/secrets");
     expect(screen.getByRole("link", { name: "Nodes" })).toHaveAttribute("href", "/nodes");
@@ -79,7 +82,7 @@ describe("AppShell", () => {
     expect(screen.getByRole("link", { name: "Backups" })).toHaveAttribute("href", "/backup-policies");
     expect(screen.getByRole("link", { name: "Restores" })).toHaveAttribute("href", "/restore-runs");
     expect(screen.getByRole("link", { name: "Gateway" })).toHaveAttribute("href", "/gateway/routes");
-    expect(screen.getByText("Stage 16B")).toBeInTheDocument();
+    expect(screen.getByText("Stage 16E")).toBeInTheDocument();
     expect(screen.getByText("Auth Required")).toBeInTheDocument();
     expect(screen.getByText("Test content")).toBeInTheDocument();
 

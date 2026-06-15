@@ -6,6 +6,7 @@ import pytest
 
 from forgebox_agent.backup import BackupArtifactResult
 from forgebox_agent.client import ForgeBoxAgentClient
+from forgebox_agent.health import HealthSnapshot
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.jobs import AgentJob
@@ -271,6 +272,102 @@ def test_host_info_submission_payload_uses_identity_and_omits_node_id() -> None:
     assert observed["json"]["environment_hostname"] == "agent-container"
     assert "node_id" not in observed["json"]
     assert payload["node_id"] == "22222222-2222-2222-2222-222222222222"
+
+
+def test_health_snapshot_submission_and_target_listing_use_agent_health_routes() -> None:
+    observed: list[tuple[str, dict[str, object]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        observed.append((str(request.url), body))
+        if request.url.path.endswith("/health-targets"):
+            return httpx.Response(
+                status_code=200,
+                json={
+                    "targets": [
+                        {
+                            "deployment_id": "33333333-3333-3333-3333-333333333333",
+                            "deployment_name": "whoami-demo",
+                            "runtime_deployment_id": "whoami-runtime",
+                            "template_id": "whoami",
+                            "probe_definition": {},
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            status_code=201,
+            json={
+                "snapshots": [],
+                "evaluation": {
+                    "evaluated_at": "2026-06-11T11:05:00Z",
+                    "total_rules": 0,
+                    "total_results": 0,
+                    "triggered_count": 0,
+                    "resolved_count": 0,
+                    "ok_count": 0,
+                    "skipped_count": 0,
+                    "cooldown_suppressed_count": 0,
+                    "results": [],
+                },
+            },
+        )
+
+    http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        base_url="http://api:8000",
+    )
+    client = ForgeBoxAgentClient("http://api:8000", http_client=http_client)
+    identity = AgentIdentity(
+        agent_id="11111111-1111-1111-1111-111111111111",
+        node_id="22222222-2222-2222-2222-222222222222",
+        agent_token="fb_agent_registered",
+    )
+
+    targets = client.list_deployment_health_targets(identity)
+    response = client.submit_health_snapshots(
+        identity,
+        [
+            HealthSnapshot(
+                target_type="agent",
+                target_id=identity.agent_id,
+                status="healthy",
+                summary="Agent loop active.",
+                checked_at=datetime(2026, 6, 11, 11, 0, tzinfo=UTC),
+                details={"plain": "ok"},
+            )
+        ],
+    )
+
+    assert len(targets) == 1
+    assert targets[0].deployment_name == "whoami-demo"
+    assert observed == [
+        (
+            "http://api:8000/api/v1/agents/deployments/health-targets",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+            },
+        ),
+        (
+            "http://api:8000/api/v1/agents/health-snapshots",
+            {
+                "agent_id": "11111111-1111-1111-1111-111111111111",
+                "agent_token": "fb_agent_registered",
+                "snapshots": [
+                    {
+                        "target_type": "agent",
+                        "target_id": "11111111-1111-1111-1111-111111111111",
+                        "status": "healthy",
+                        "summary": "Agent loop active.",
+                        "observed_at": "2026-06-11T11:00:00+00:00",
+                        "metadata": {"plain": "ok"},
+                    }
+                ],
+            },
+        ),
+    ]
+    assert response["evaluation"]["total_results"] == 0
 
 
 def test_poll_job_uses_identity_and_parses_the_allowlisted_payload() -> None:

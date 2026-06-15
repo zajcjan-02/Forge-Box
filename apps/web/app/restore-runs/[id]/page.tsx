@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import { StatusBadge } from "../../../components/status/StatusBadge";
 import { Card } from "../../../components/ui/Card";
@@ -10,6 +11,7 @@ import {
   getAgent,
   getBackupRun,
   getDeployment,
+  getIncidents,
   getJob,
   getRestoreRun,
   getRestoreRunEvents,
@@ -45,13 +47,14 @@ export default async function RestoreRunDetailPage({ params }: RestoreRunDetailP
     );
   }
 
-  const [events, backupRun, sourceDeployment, targetDeployment, linkedJob, targetAgent] = await Promise.all([
+  const [events, backupRun, sourceDeployment, targetDeployment, linkedJob, targetAgent, incidentsResult] = await Promise.all([
     getRestoreRunEvents(id),
     getBackupRun(run.backup_run_id),
     getDeployment(run.source_deployment_id),
     run.target_deployment_id ? getDeployment(run.target_deployment_id) : Promise.resolve(null),
     run.job_id ? getJob(run.job_id) : Promise.resolve(null),
     getAgent(run.target_agent_id),
+    getIncidents({ targetType: "restore_run", targetId: id, limit: 5 }),
   ]);
 
   return (
@@ -183,6 +186,14 @@ export default async function RestoreRunDetailPage({ params }: RestoreRunDetailP
       <Card title="Metadata" description="Stored restore metadata, including sanitized runtime result summaries when available.">
         <JsonBlock value={run.metadata} />
       </Card>
+      <IncidentSummaryCard
+        title="Related Incidents"
+        description="Incidents scoped to this restore run."
+        incidents={incidentsResult.data ?? []}
+        error={incidentsResult.error}
+        emptyTitle="No restore-run incidents."
+        emptyDescription="Restore failure incidents will appear here when the latest restore run matches an enabled rule."
+      />
       <Card title="Events" description="Restore events in chronological order.">
         {events.length === 0 ? (
           <EmptyState

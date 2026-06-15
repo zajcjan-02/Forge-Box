@@ -17,6 +17,45 @@ vi.mock("../lib/api", () => ({
   getGatewayRoutes: apiMocks.getGatewayRoutes,
   getBackupPolicies: apiMocks.getBackupPolicies,
   getBackupRuns: apiMocks.getBackupRuns,
+  getLatestTargetHealth: vi.fn(async () => ({
+    data: {
+      id: "health-1",
+      target_type: "deployment",
+      target_id: "deployment-1",
+      status: "healthy",
+      summary: "Deployment is running.",
+      observed_at: "2026-05-23T10:06:00Z",
+      created_at: "2026-05-23T10:06:00Z",
+      source: "agent",
+      metadata: { runtime_status: "running" },
+    },
+    error: null,
+    status: 200,
+  })),
+  getIncidents: vi.fn(async () => ({
+    data: [
+      {
+        id: "incident-1",
+        rule_id: "rule-1",
+        target_type: "deployment",
+        target_id: "deployment-1",
+        severity: "error",
+        status: "open",
+        title: "Deployment not running: forgebox-smoke-app",
+        summary: "Deployment health snapshot reports a non-running state.",
+        first_seen_at: "2026-05-23T10:02:00Z",
+        last_seen_at: "2026-05-23T10:06:00Z",
+        acknowledged_at: null,
+        resolved_at: null,
+        closed_at: null,
+        created_at: "2026-05-23T10:02:00Z",
+        updated_at: "2026-05-23T10:06:00Z",
+        metadata: {},
+      },
+    ],
+    error: null,
+    status: 200,
+  })),
   getDeployments: vi.fn(async () => []),
   getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
@@ -178,6 +217,9 @@ describe("DeploymentDetailPage", () => {
     expect(screen.getByText("Deployment ID: deployment-1")).toBeInTheDocument();
     expect(screen.getAllByText("running").length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: "Runtime Metadata" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Latest Health" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Related Incidents" })).toBeInTheDocument();
+    expect(screen.getByText("Deployment not running: forgebox-smoke-app")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Gateway Routes" })).toBeInTheDocument();
     expect(screen.getByText("whoami-demo")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "http://localhost:8080/apps/whoami-demo" })).toBeInTheDocument();

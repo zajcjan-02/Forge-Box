@@ -5,6 +5,7 @@ from forgebox_agent.health.fake import (
     FAKE_HEALTH_CHECKED_AT,
     FakeHealthProbeRunner,
 )
+from forgebox_agent.health.runtime import LocalHealthProbeRunner
 from forgebox_agent.health.safety import (
     ALERT_SEVERITIES,
     ALERT_SEVERITY_CRITICAL,
@@ -34,9 +35,11 @@ from forgebox_agent.health.safety import (
 )
 from forgebox_agent.health.types import (
     ActiveHealthTargetTypeValue,
+    AgentHealthCheckRequest,
     DeploymentHealthCheckRequest,
     HealthSnapshot,
     HealthStatusValue,
+    ManagedDeploymentHealthTarget,
 )
 
 __all__ = [
@@ -45,6 +48,7 @@ __all__ = [
     "ALERT_SEVERITY_INFO",
     "ALERT_SEVERITY_WARNING",
     "ActiveHealthTargetTypeValue",
+    "AgentHealthCheckRequest",
     "DeploymentHealthCheckRequest",
     "FAKE_AGENT_HEALTH_SUMMARY",
     "FAKE_DEPLOYMENT_HEALTH_SUMMARY",
@@ -69,6 +73,8 @@ __all__ = [
     "HealthProbeRunner",
     "HealthSnapshot",
     "HealthStatusValue",
+    "LocalHealthProbeRunner",
+    "ManagedDeploymentHealthTarget",
     "contains_dangerous_probe_key",
     "validate_alert_severity",
     "validate_health_status",

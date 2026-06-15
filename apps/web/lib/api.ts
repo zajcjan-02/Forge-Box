@@ -37,6 +37,12 @@ import type {
   GatewayHealthRecord,
   GatewayRouteFilters,
   GatewayRouteRecord,
+  HealthSnapshotFilters,
+  HealthSnapshotRecord,
+  IncidentActionInput,
+  IncidentEventRecord,
+  IncidentFilters,
+  IncidentRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
@@ -52,6 +58,10 @@ import type {
   RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
+  AlertRuleCreateInput,
+  AlertRuleFilters,
+  AlertRuleRecord,
+  AlertRuleUpdateInput,
   SecretCreateInput,
   SecretRecord,
   SecretScopeValue,
@@ -88,6 +98,12 @@ export type {
   GatewayHealthRecord,
   GatewayRouteFilters,
   GatewayRouteRecord,
+  HealthSnapshotFilters,
+  HealthSnapshotRecord,
+  IncidentActionInput,
+  IncidentEventRecord,
+  IncidentFilters,
+  IncidentRecord,
   JobFilters,
   JobListItem,
   JobLogRecord,
@@ -102,6 +118,10 @@ export type {
   RestoreRunRecord,
   RuntimeDeploymentJobResponse,
   RuntimeJobQueuedResponse,
+  AlertRuleCreateInput,
+  AlertRuleFilters,
+  AlertRuleRecord,
+  AlertRuleUpdateInput,
   SecretCreateInput,
   SecretRecord,
   SecretScopeValue,
@@ -244,6 +264,136 @@ export async function getLatestRuntimeCapabilities(
   return fetchResource<LatestRuntimeCapabilitiesRecord>(
     `/api/v1/agents/${agentId}/runtime/latest-capabilities`,
   );
+}
+
+export async function getHealthSnapshots(
+  filters?: HealthSnapshotFilters,
+): Promise<ApiRequestResult<HealthSnapshotRecord[]>> {
+  const suffix = buildQueryString({
+    target_type: filters?.targetType,
+    target_id: filters?.targetId,
+    status: filters?.status,
+    source: filters?.source,
+    limit: filters?.limit,
+  });
+  return requestJson<HealthSnapshotRecord[]>(`/api/v1/health/snapshots${suffix}`);
+}
+
+export async function getLatestTargetHealth(
+  targetType: string,
+  targetId: string,
+): Promise<ApiRequestResult<HealthSnapshotRecord>> {
+  return requestJson<HealthSnapshotRecord>(`/api/v1/health/targets/${targetType}/${targetId}/latest`);
+}
+
+export async function getAlertRules(
+  filters?: AlertRuleFilters,
+): Promise<ApiRequestResult<AlertRuleRecord[]>> {
+  const suffix = buildQueryString({
+    target_type: filters?.targetType,
+    target_id: filters?.targetId,
+    enabled: typeof filters?.enabled === "boolean" ? String(filters.enabled) : undefined,
+    severity: filters?.severity,
+    rule_type: filters?.ruleType,
+    limit: filters?.limit,
+  });
+  return requestJson<AlertRuleRecord[]>(`/api/v1/alert-rules${suffix}`);
+}
+
+export async function getAlertRule(id: string): Promise<ApiRequestResult<AlertRuleRecord>> {
+  return requestJson<AlertRuleRecord>(`/api/v1/alert-rules/${id}`);
+}
+
+export async function createAlertRule(
+  payload: AlertRuleCreateInput,
+): Promise<ApiRequestResult<AlertRuleRecord>> {
+  return requestJson<AlertRuleRecord>("/api/v1/alert-rules", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAlertRule(
+  id: string,
+  payload: AlertRuleUpdateInput,
+): Promise<ApiRequestResult<AlertRuleRecord>> {
+  return requestJson<AlertRuleRecord>(`/api/v1/alert-rules/${id}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAlertRule(id: string): Promise<ApiRequestResult<null>> {
+  return requestJson<null>(`/api/v1/alert-rules/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export async function getIncidents(
+  filters?: IncidentFilters,
+): Promise<ApiRequestResult<IncidentRecord[]>> {
+  const suffix = buildQueryString({
+    rule_id: filters?.ruleId,
+    target_type: filters?.targetType,
+    target_id: filters?.targetId,
+    status: filters?.status,
+    severity: filters?.severity,
+    limit: filters?.limit,
+  });
+  return requestJson<IncidentRecord[]>(`/api/v1/incidents${suffix}`);
+}
+
+export async function getIncident(id: string): Promise<ApiRequestResult<IncidentRecord>> {
+  return requestJson<IncidentRecord>(`/api/v1/incidents/${id}`);
+}
+
+export async function getIncidentEvents(id: string): Promise<ApiRequestResult<IncidentEventRecord[]>> {
+  return requestJson<IncidentEventRecord[]>(`/api/v1/incidents/${id}/events`);
+}
+
+export async function acknowledgeIncident(
+  id: string,
+  payload: IncidentActionInput = {},
+): Promise<ApiRequestResult<IncidentRecord>> {
+  return requestJson<IncidentRecord>(`/api/v1/incidents/${id}/acknowledge`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function resolveIncident(
+  id: string,
+  payload: IncidentActionInput = {},
+): Promise<ApiRequestResult<IncidentRecord>> {
+  return requestJson<IncidentRecord>(`/api/v1/incidents/${id}/resolve`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function closeIncident(
+  id: string,
+  payload: IncidentActionInput = {},
+): Promise<ApiRequestResult<IncidentRecord>> {
+  return requestJson<IncidentRecord>(`/api/v1/incidents/${id}/close`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function getDeployments(filters?: DeploymentFilters): Promise<DeploymentRecord[]> {

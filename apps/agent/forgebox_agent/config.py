@@ -17,6 +17,7 @@ class AgentSettings(BaseSettings):
     forgebox_agent_version: str = "0.1.0"
     forgebox_heartbeat_interval_seconds: int = Field(default=15, ge=1)
     forgebox_metrics_interval_seconds: int = Field(default=15, ge=1)
+    forgebox_health_interval_seconds: int = Field(default=30, ge=1)
     forgebox_job_poll_interval_seconds: int = Field(default=5, ge=1)
     forgebox_agent_disk_path: str = "/"
     forgebox_agent_identity_path: Path = Path("/var/lib/forgebox-agent/identity.json")

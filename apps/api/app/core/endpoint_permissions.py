@@ -142,6 +142,14 @@ ENDPOINT_PERMISSIONS: tuple[EndpointPermission, ...] = (
     ),
     _endpoint(
         "POST",
+        "/api/v1/alerts/evaluate",
+        AUTH_CLASSIFICATION_HUMAN,
+        ACCESS_TIER_MANAGE,
+        PERMISSION_HEALTH_MANAGE,
+        "Manually evaluate enabled alert rules.",
+    ),
+    _endpoint(
+        "POST",
         "/api/v1/alert-rules",
         AUTH_CLASSIFICATION_HUMAN,
         ACCESS_TIER_MANAGE,
@@ -321,6 +329,15 @@ ENDPOINT_PERMISSIONS: tuple[EndpointPermission, ...] = (
     ),
     _endpoint(
         "POST",
+        "/api/v1/agents/health-snapshots",
+        AUTH_CLASSIFICATION_AGENT,
+        ACCESS_TIER_NONE,
+        None,
+        "Accept agent health snapshots for the authenticated agent and its managed deployments.",
+        notes="Requires agent token validation and evaluates enabled alert rules after ingestion.",
+    ),
+    _endpoint(
+        "POST",
         "/api/v1/agents/audit-events",
         AUTH_CLASSIFICATION_AGENT,
         ACCESS_TIER_NONE,
@@ -468,6 +485,15 @@ ENDPOINT_PERMISSIONS: tuple[EndpointPermission, ...] = (
         None,
         "Fail an agent-managed restore run.",
         notes="Requires agent token validation.",
+    ),
+    _endpoint(
+        "POST",
+        "/api/v1/agents/deployments/health-targets",
+        AUTH_CLASSIFICATION_AGENT,
+        ACCESS_TIER_NONE,
+        None,
+        "List deployment health targets that belong to the authenticated agent.",
+        notes="Requires agent token validation and only returns deployments managed by the authenticated agent.",
     ),
     _endpoint(
         "POST",

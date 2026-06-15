@@ -42,6 +42,30 @@ vi.mock("../lib/api", () => ({
       created_at: "2026-05-23T12:00:03Z",
     },
   ]),
+  getIncidents: vi.fn(async () => ({
+    data: [
+      {
+        id: "incident-1",
+        rule_id: "rule-1",
+        target_type: "deployment",
+        target_id: "deployment-1",
+        severity: "error",
+        status: "open",
+        title: "Deployment not running: whoami-demo",
+        summary: "Deployment health snapshot reports a non-running state.",
+        first_seen_at: "2026-05-23T12:00:00Z",
+        last_seen_at: "2026-05-23T12:00:03Z",
+        acknowledged_at: null,
+        resolved_at: null,
+        closed_at: null,
+        created_at: "2026-05-23T12:00:00Z",
+        updated_at: "2026-05-23T12:00:03Z",
+        metadata: {},
+      },
+    ],
+    error: null,
+    status: 200,
+  })),
   getAgents: vi.fn(async () => []),
   getAgent: vi.fn(async () => null),
   getNodes: vi.fn(async () => []),
@@ -86,6 +110,8 @@ describe("JobDetailPage", () => {
     expect(screen.getByText("Logs")).toBeInTheDocument();
     expect(screen.getByText("Job queued")).toBeInTheDocument();
     expect(screen.getByText("metrics collector unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Related Operational Incidents" })).toBeInTheDocument();
+    expect(screen.getByText("Deployment not running: whoami-demo")).toBeInTheDocument();
     expect(screen.getAllByText(/redacted-key/i).length).toBeGreaterThan(0);
     expect(screen.queryByText("fb_agent_registered")).not.toBeInTheDocument();
     expect(screen.queryByText("token_hash")).not.toBeInTheDocument();

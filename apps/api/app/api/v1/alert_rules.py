@@ -8,11 +8,17 @@ from app.api.authorization import require_authenticated_user
 from app.api.v1.error_utils import raise_job_api_error
 from app.db.session import get_db_session
 from app.models.user import User
-from app.schemas.health import AlertRuleCreateRequest, AlertRuleRead, AlertRuleUpdateRequest
+from app.schemas.health import (
+    AlertRuleCreateRequest,
+    AlertRuleRead,
+    AlertRuleUpdateRequest,
+    HealthEvaluationResultRead,
+)
 from app.services.health_service import (
     DEFAULT_ALERT_RULES_LIMIT,
     create_alert_rule,
     disable_alert_rule,
+    evaluate_alert_rules,
     get_alert_rule,
     list_alert_rules,
     update_alert_rule,
@@ -65,6 +71,16 @@ def create_alert_rule_endpoint(
             created_by_user_id=current_user.id,
             metadata=payload.metadata,
         )
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+
+@router.post("/alerts/evaluate", response_model=HealthEvaluationResultRead)
+def evaluate_alert_rules_endpoint(
+    db: Annotated[Session, Depends(get_db_session)],
+) -> HealthEvaluationResultRead:
+    try:
+        return HealthEvaluationResultRead.model_validate(evaluate_alert_rules(db).to_payload())
     except Exception as exc:
         raise_job_api_error(exc)
 

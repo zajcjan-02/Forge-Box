@@ -31,6 +31,7 @@ from app.health.contracts import (
     validate_incident_status_transition,
     validate_probe_definition_shape,
 )
+from app.schemas.job import AgentAuthRequest
 
 
 class HealthTarget(BaseModel):
@@ -756,6 +757,142 @@ class IncidentActionRequest(BaseModel):
         if value is None:
             return None
         return redact_incident_payload(value)
+
+
+class AgentHealthSnapshotWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_type: str
+    target_id: UUID
+    status: str = HEALTH_STATUS_UNKNOWN
+    summary: str
+    observed_at: datetime
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _validate_status(cls, value: object) -> str:
+        return validate_health_status(value)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _validate_summary(cls, value: object) -> str:
+        return sanitize_audit_message(value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_incident_payload(value)
+
+
+class AgentHealthSnapshotSubmitRequest(AgentAuthRequest):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshots: list[AgentHealthSnapshotWrite] = Field(min_length=1)
+
+
+class AgentDeploymentHealthTargetRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    deployment_id: UUID
+    deployment_name: str
+    runtime_deployment_id: str | None = None
+    template_id: str | None = None
+    probe_definition: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("deployment_name", "runtime_deployment_id", "template_id", mode="before")
+    @classmethod
+    def _validate_optional_text_fields(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        candidate = sanitize_audit_optional_text(
+            value,
+            field_name="deployment_health_target",
+            max_length=255,
+        )
+        return candidate
+
+    @field_validator("probe_definition", mode="before")
+    @classmethod
+    def _validate_probe_definition(cls, value: object) -> dict[str, object]:
+        return validate_probe_definition_shape(value)
+
+
+class AgentDeploymentHealthTargetsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    targets: list[AgentDeploymentHealthTargetRead] = Field(default_factory=list)
+
+
+class HealthRuleEvaluationRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: UUID
+    rule_type: str
+    target_type: str
+    target_id: UUID | None = None
+    outcome: str
+    message: str
+    incident_id: UUID | None = None
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("rule_type", mode="before")
+    @classmethod
+    def _validate_rule_type(cls, value: object) -> str:
+        return validate_alert_rule_type(value)
+
+    @field_validator("target_type", mode="before")
+    @classmethod
+    def _validate_target_type(cls, value: object) -> str:
+        return validate_health_target_type(value)
+
+    @field_validator("outcome", mode="before")
+    @classmethod
+    def _validate_outcome(cls, value: object) -> str:
+        candidate = sanitize_audit_optional_text(
+            value,
+            field_name="outcome",
+            max_length=64,
+        )
+        if candidate is None:
+            raise ValueError("outcome is required.")
+        return candidate
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def _validate_message(cls, value: object) -> str:
+        return sanitize_audit_message(value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _validate_metadata(cls, value: object) -> dict[str, object]:
+        return redact_incident_payload(value)
+
+
+class HealthEvaluationResultRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evaluated_at: datetime
+    total_rules: int
+    total_results: int
+    triggered_count: int
+    resolved_count: int
+    ok_count: int
+    skipped_count: int
+    cooldown_suppressed_count: int
+    results: list[HealthRuleEvaluationRead] = Field(default_factory=list)
+
+
+class AgentHealthSnapshotSubmitResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshots: list[HealthSnapshotRead] = Field(default_factory=list)
+    evaluation: HealthEvaluationResultRead
 
 
 def _validate_json_object(value: object, *, field_name: str) -> dict[str, object]:

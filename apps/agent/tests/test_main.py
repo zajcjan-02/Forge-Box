@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from forgebox_agent.config import AgentSettings
+from forgebox_agent.health import HealthSnapshot, ManagedDeploymentHealthTarget
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.identity import AgentIdentity, save_identity
 from forgebox_agent.main import ForgeBoxAgentApp
@@ -69,8 +70,19 @@ def _build_host_info() -> AgentHostInfo:
     )
 
 
+class _HealthClientMixin:
+    def list_deployment_health_targets(self, identity: AgentIdentity):
+        del identity
+        return []
+
+    def submit_health_snapshots(self, identity: AgentIdentity, snapshots):
+        if hasattr(self, "health_calls"):
+            self.health_calls.append((identity, snapshots))
+        return {"evaluation": {"total_results": 0}}
+
+
 def test_missing_identity_triggers_registration_flow() -> None:
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def __init__(self) -> None:
             self.register_calls = 0
 
@@ -153,7 +165,7 @@ def test_agent_retries_registration_failure_without_unhandled_crash() -> None:
     class RetryStop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def __init__(self) -> None:
             self.register_calls = 0
 
@@ -187,12 +199,13 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
     class StopLoop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def __init__(self) -> None:
             self.register_calls = 0
             self.host_info_calls: list[tuple[AgentIdentity, AgentHostInfo]] = []
             self.heartbeat_calls: list[AgentIdentity] = []
             self.metrics_calls: list[tuple[AgentIdentity, MetricSnapshot]] = []
+            self.health_calls: list[tuple[AgentIdentity, list[object]]] = []
 
         def register(
             self,
@@ -281,21 +294,267 @@ def test_agent_registers_then_sends_heartbeat_and_metrics() -> None:
     assert len(client.host_info_calls) == 1
     assert len(client.heartbeat_calls) == 1
     assert len(client.metrics_calls) == 1
+    assert len(client.health_calls) == 1
     assert client.heartbeat_calls[0].agent_id == "11111111-1111-1111-1111-111111111111"
     assert client.host_info_calls[0][0].agent_id == "11111111-1111-1111-1111-111111111111"
     assert client.metrics_calls[0][0].agent_token == "fb_agent_registered"
     assert client.metrics_calls[0][1] == metrics
 
 
+def test_agent_reports_health_for_self_and_managed_deployments_only() -> None:
+    class StopLoop(Exception):
+        pass
+
+    class StubHealthRunner:
+        def __init__(self) -> None:
+            self.deployment_requests = []
+
+        def collect_agent_health(self, request):
+            return HealthSnapshot(
+                target_type="agent",
+                target_id=request.agent_id,
+                status="healthy",
+                summary="Agent loop active.",
+                checked_at=datetime(2026, 6, 11, 11, 0, tzinfo=UTC),
+                details={"agent_version": request.agent_version},
+            )
+
+        def check_deployment_health(self, request):
+            self.deployment_requests.append(request)
+            return HealthSnapshot(
+                target_type="deployment",
+                target_id=request.deployment_id,
+                status="healthy",
+                summary="Deployment is running.",
+                checked_at=datetime(2026, 6, 11, 11, 0, tzinfo=UTC),
+                details={"deployment_name": request.deployment_name},
+            )
+
+    class StubClient(_HealthClientMixin):
+        def __init__(self) -> None:
+            self.register_calls = 0
+            self.health_calls: list[tuple[AgentIdentity, list[HealthSnapshot]]] = []
+
+        def register(
+            self,
+            join_token: str,
+            agent_name: str,
+            agent_version: str,
+            system_info: AgentSystemInfo,
+        ) -> AgentIdentity:
+            self.register_calls += 1
+            return AgentIdentity(
+                agent_id="11111111-1111-1111-1111-111111111111",
+                node_id="22222222-2222-2222-2222-222222222222",
+                agent_token="fb_agent_registered",
+            )
+
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            return {"node_id": identity.node_id, "collected_at": host_info.collected_at.isoformat()}
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+        def poll_job(self, identity: AgentIdentity):
+            return None
+
+        def list_deployment_health_targets(self, identity: AgentIdentity):
+            del identity
+            return [
+                ManagedDeploymentHealthTarget(
+                    deployment_id="33333333-3333-3333-3333-333333333333",
+                    deployment_name="managed-demo",
+                    runtime_deployment_id="managed-runtime",
+                    template_id="whoami",
+                    probe_definition={},
+                )
+            ]
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+
+        def now(self) -> float:
+            return self.value
+
+        def sleep(self, seconds: int | float) -> None:
+            self.value += seconds
+            raise StopLoop()
+
+    test_dir = _make_test_dir("health-report")
+    client = StubClient()
+    health_runner = StubHealthRunner()
+    clock = FakeClock()
+    app = ForgeBoxAgentApp(
+        settings=_build_settings(test_dir),
+        client=client,
+        system_info_getter=lambda agent_name: AgentSystemInfo(
+            hostname=agent_name,
+            os_name="Linux",
+            os_version="6.x",
+            architecture="x86_64",
+        ),
+        host_info_getter=lambda settings, runtime_capabilities: _build_host_info(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+        sleep_fn=clock.sleep,
+        monotonic_fn=clock.now,
+        health_runner=health_runner,
+    )
+
+    try:
+        with pytest.raises(StopLoop):
+            app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert client.register_calls == 1
+    assert len(client.health_calls) == 1
+    snapshots = client.health_calls[0][1]
+    assert [snapshot.target_id for snapshot in snapshots] == [
+        "11111111-1111-1111-1111-111111111111",
+        "33333333-3333-3333-3333-333333333333",
+    ]
+    assert len(health_runner.deployment_requests) == 1
+    assert all("agent_token" not in str(snapshot.details) for snapshot in snapshots)
+
+
+def test_health_report_failure_does_not_abort_loop_or_retry_every_five_seconds(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class StopLoop(BaseException):
+        pass
+
+    class StubClient(_HealthClientMixin):
+        def __init__(self) -> None:
+            self.register_calls = 0
+            self.heartbeat_calls = 0
+            self.metrics_calls = 0
+            self.poll_calls = 0
+            self.health_attempts = 0
+
+        def register(
+            self,
+            join_token: str,
+            agent_name: str,
+            agent_version: str,
+            system_info: AgentSystemInfo,
+        ) -> AgentIdentity:
+            self.register_calls += 1
+            return AgentIdentity(
+                agent_id="11111111-1111-1111-1111-111111111111",
+                node_id="22222222-2222-2222-2222-222222222222",
+                agent_token="fb_agent_registered",
+            )
+
+        def heartbeat(self, identity: AgentIdentity, status: str = "online") -> dict[str, str]:
+            self.heartbeat_calls += 1
+            return {"last_seen_at": "2026-05-22T20:00:00Z", "status": status}
+
+        def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
+            return {"node_id": identity.node_id, "collected_at": host_info.collected_at.isoformat()}
+
+        def submit_metrics(
+            self,
+            identity: AgentIdentity,
+            metrics: MetricSnapshot,
+        ) -> dict[str, str | float | int | None]:
+            self.metrics_calls += 1
+            return {"node_id": identity.node_id, "cpu_percent": metrics.cpu_percent}
+
+        def poll_job(self, identity: AgentIdentity):
+            self.poll_calls += 1
+            return None
+
+        def submit_health_snapshots(self, identity: AgentIdentity, snapshots):
+            del identity, snapshots
+            self.health_attempts += 1
+            raise httpx.ConnectError("health endpoint unavailable")
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.value = 0.0
+            self.sleep_calls = 0
+
+        def now(self) -> float:
+            return self.value
+
+        def sleep(self, seconds: int | float) -> None:
+            self.sleep_calls += 1
+            self.value += seconds
+            if self.sleep_calls >= 2:
+                raise StopLoop()
+
+    test_dir = _make_test_dir("health-report-failure")
+    client = StubClient()
+    clock = FakeClock()
+    app = ForgeBoxAgentApp(
+        settings=_build_settings(test_dir),
+        client=client,
+        system_info_getter=lambda agent_name: AgentSystemInfo(
+            hostname=agent_name,
+            os_name="Linux",
+            os_version="6.x",
+            architecture="x86_64",
+        ),
+        host_info_getter=lambda settings, runtime_capabilities: _build_host_info(),
+        metrics_getter=lambda disk_path: MetricSnapshot(
+            cpu_percent=12.5,
+            memory_total_bytes=16_000,
+            memory_used_bytes=8_000,
+            memory_percent=50.0,
+            disk_total_bytes=100_000,
+            disk_used_bytes=40_000,
+            disk_percent=40.0,
+            uptime_seconds=100,
+            collected_at=datetime(2026, 5, 22, 20, 0, tzinfo=UTC),
+        ),
+        sleep_fn=clock.sleep,
+        monotonic_fn=clock.now,
+    )
+
+    try:
+        with caplog.at_level("WARNING"):
+            with pytest.raises(StopLoop):
+                app.run()
+    finally:
+        shutil.rmtree(test_dir, ignore_errors=True)
+
+    assert client.register_calls == 1
+    assert client.heartbeat_calls == 1
+    assert client.metrics_calls == 1
+    assert client.poll_calls == 2
+    assert client.health_attempts == 1
+    assert "Health snapshot submission failed: health endpoint unavailable" in caplog.text
+    assert "Agent loop error" not in caplog.text
+
+
 def test_existing_identity_submits_host_info_and_logs_loop_state(caplog: pytest.LogCaptureFixture) -> None:
     class StopLoop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def __init__(self) -> None:
             self.host_info_calls: list[tuple[AgentIdentity, AgentHostInfo]] = []
             self.heartbeat_calls = 0
             self.metrics_calls = 0
+            self.health_calls: list[tuple[AgentIdentity, list[object]]] = []
 
         def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
             self.host_info_calls.append((identity, host_info))
@@ -368,11 +627,13 @@ def test_existing_identity_submits_host_info_and_logs_loop_state(caplog: pytest.
     assert len(client.host_info_calls) == 1
     assert client.heartbeat_calls == 1
     assert client.metrics_calls == 1
+    assert len(client.health_calls) == 1
     assert "Loaded existing agent identity" in caplog.text
     assert "Host info collected" in caplog.text
     assert "Host info submitted" in caplog.text
     assert "Heartbeat loop active." in caplog.text
     assert "Metrics loop active." in caplog.text
+    assert "Health loop active." in caplog.text
     assert "Job polling active." in caplog.text
 
 
@@ -380,7 +641,7 @@ def test_host_info_submit_failure_does_not_block_existing_loops() -> None:
     class StopLoop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def __init__(self) -> None:
             self.host_info_calls = 0
             self.heartbeat_calls = 0
@@ -462,7 +723,7 @@ def test_agent_retries_metrics_submission_failure_without_unhandled_crash() -> N
     class RetryStop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
             return {"collected_at": host_info.collected_at.isoformat()}
 
@@ -522,7 +783,7 @@ def test_agent_retries_job_poll_failure_without_unhandled_crash() -> None:
     class RetryStop(Exception):
         pass
 
-    class StubClient:
+    class StubClient(_HealthClientMixin):
         def submit_host_info(self, identity: AgentIdentity, host_info: AgentHostInfo) -> dict[str, str]:
             return {"collected_at": host_info.collected_at.isoformat()}
 

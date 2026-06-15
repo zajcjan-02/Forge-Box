@@ -1,12 +1,21 @@
 import Link from "next/link";
 
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
+import { LatestHealthCard } from "../../../components/health/LatestHealthCard";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import { RuntimeActionButtons } from "../../../components/runtime-action-buttons";
 import { StatusBadge } from "../../../components/status/StatusBadge";
 import { Card } from "../../../components/ui/Card";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
-import { getAgent, getDeployments, getJobs, getLatestRuntimeCapabilities } from "../../../lib/api";
+import {
+  getAgent,
+  getDeployments,
+  getIncidents,
+  getJobs,
+  getLatestRuntimeCapabilities,
+  getLatestTargetHealth,
+} from "../../../lib/api";
 import { buildActivityHref } from "../../../lib/audit";
 
 type AgentDetailPageProps = {
@@ -35,6 +44,11 @@ export default async function AgentDetailPage({ params }: AgentDetailPageProps) 
       </div>
     );
   }
+
+  const [latestHealthResult, incidentsResult] = await Promise.all([
+    getLatestTargetHealth("agent", id),
+    getIncidents({ targetType: "agent", targetId: id, limit: 5 }),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -179,6 +193,24 @@ export default async function AgentDetailPage({ params }: AgentDetailPageProps) 
           </div>
         </div>
       </Card>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <LatestHealthCard
+          title="Latest Health"
+          description="Most recent health snapshot reported for this agent."
+          snapshot={latestHealthResult.data}
+          error={latestHealthResult.error}
+          emptyTitle="No agent health snapshot yet."
+          emptyDescription="Agent health will appear here after the health loop reports its first snapshot."
+        />
+        <IncidentSummaryCard
+          title="Related Incidents"
+          description="Incidents currently or previously scoped to this agent."
+          incidents={incidentsResult.data ?? []}
+          error={incidentsResult.error}
+          emptyTitle="No agent incidents."
+          emptyDescription="Agent incidents will appear here when a matching alert rule fires."
+        />
+      </div>
       <div className="grid gap-6 xl:grid-cols-2">
         <Card title="Recent Jobs" description="Most recent jobs already recorded for this agent.">
           {recentJobs.length === 0 ? (

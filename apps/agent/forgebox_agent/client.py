@@ -10,6 +10,7 @@ from forgebox_agent.audit import (
     validate_audit_metadata,
 )
 from forgebox_agent.backup import BackupArtifactResult, BackupExecutionContext
+from forgebox_agent.health import HealthSnapshot, ManagedDeploymentHealthTarget
 from forgebox_agent.identity import AgentIdentity
 from forgebox_agent.host_info import AgentHostInfo
 from forgebox_agent.jobs import AgentJob
@@ -113,6 +114,41 @@ class ForgeBoxAgentClient:
                 **host_info.to_payload(),
             },
         )
+
+    def submit_health_snapshots(
+        self,
+        identity: AgentIdentity,
+        snapshots: list[HealthSnapshot],
+    ) -> Mapping[str, Any]:
+        return self._request_json(
+            "POST",
+            "/api/v1/agents/health-snapshots",
+            json={
+                **self._agent_auth_payload(identity),
+                "snapshots": [
+                    {
+                        "target_type": snapshot.target_type,
+                        "target_id": snapshot.target_id,
+                        "status": snapshot.status,
+                        "summary": snapshot.summary,
+                        "observed_at": snapshot.checked_at.isoformat(),
+                        "metadata": snapshot.details,
+                    }
+                    for snapshot in snapshots
+                ],
+            },
+        )
+
+    def list_deployment_health_targets(
+        self,
+        identity: AgentIdentity,
+    ) -> list[ManagedDeploymentHealthTarget]:
+        payload = self._request_json(
+            "POST",
+            "/api/v1/agents/deployments/health-targets",
+            json=self._agent_auth_payload(identity),
+        )
+        return [ManagedDeploymentHealthTarget.model_validate(item) for item in payload.get("targets", [])]
 
     def get_system_info(self) -> Mapping[str, Any]:
         return self._request_json("GET", "/api/v1/system/info")

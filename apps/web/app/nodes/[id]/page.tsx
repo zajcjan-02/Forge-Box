@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
+import { LatestHealthCard } from "../../../components/health/LatestHealthCard";
 import { LocalNodeActionButtons } from "../../../components/local-node-action-buttons";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import { StatusBadge } from "../../../components/status/StatusBadge";
@@ -7,7 +9,14 @@ import { Card } from "../../../components/ui/Card";
 import { DataTable } from "../../../components/ui/DataTable";
 import { EmptyState } from "../../../components/ui/EmptyState";
 import { ErrorState } from "../../../components/ui/ErrorState";
-import { getLatestNodeMetrics, getNode, getNodeHostInfo, getRecentNodeMetrics } from "../../../lib/api";
+import {
+  getIncidents,
+  getLatestNodeMetrics,
+  getLatestTargetHealth,
+  getNode,
+  getNodeHostInfo,
+  getRecentNodeMetrics,
+} from "../../../lib/api";
 
 type NodeDetailPageProps = {
   params: Promise<{
@@ -88,6 +97,10 @@ export default async function NodeDetailPage({ params }: NodeDetailPageProps) {
     getNodeHostInfo(id),
     getLatestNodeMetrics(id),
     getRecentNodeMetrics(id, 10),
+  ]);
+  const [latestHealthResult, incidentsResult] = await Promise.all([
+    getLatestTargetHealth("node", id),
+    getIncidents({ targetType: "node", targetId: id, limit: 5 }),
   ]);
   const localHostActions = node.is_local ? [{ action: "refresh-host-info" as const, label: "Refresh local host info" }] : [];
   const localMetricActions = node.is_local ? [{ action: "refresh-metrics" as const, label: "Refresh local metrics" }] : [];
@@ -225,6 +238,24 @@ export default async function NodeDetailPage({ params }: NodeDetailPageProps) {
             )}
           </div>
         </Card>
+      </div>
+      <div className="grid gap-6 xl:grid-cols-2">
+        <LatestHealthCard
+          title="Latest Health"
+          description="Most recent health snapshot recorded for this node."
+          snapshot={latestHealthResult.data}
+          error={latestHealthResult.error}
+          emptyTitle="No node health snapshot yet."
+          emptyDescription="Node health appears here after a matching alert or snapshot source reports it."
+        />
+        <IncidentSummaryCard
+          title="Related Incidents"
+          description="Incidents scoped to this node."
+          incidents={incidentsResult.data ?? []}
+          error={incidentsResult.error}
+          emptyTitle="No node incidents."
+          emptyDescription="Node incidents will appear here when node health rules fire."
+        />
       </div>
       <div className="grid gap-6 xl:grid-cols-2">
         <Card title="Runtime Capabilities" description="Latest runtime capability information attached to this node.">

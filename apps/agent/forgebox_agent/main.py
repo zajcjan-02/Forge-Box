@@ -5,6 +5,13 @@ from collections.abc import Callable
 from forgebox_agent.backup import LocalBackupExecutor
 from forgebox_agent.client import ForgeBoxAgentClient
 from forgebox_agent.config import AgentSettings
+from forgebox_agent.health import (
+    AgentHealthCheckRequest,
+    DeploymentHealthCheckRequest,
+    HealthSnapshot,
+    HealthProbeRunner,
+    LocalHealthProbeRunner,
+)
 from forgebox_agent.host_info import AgentHostInfo, collect_host_info
 from forgebox_agent.identity import AgentIdentity, load_identity, save_identity
 from forgebox_agent.jobs import AgentJobRunner
@@ -28,6 +35,7 @@ class ForgeBoxAgentApp:
         monotonic_fn: Callable[[], float] = time.monotonic,
         logger: logging.Logger = LOGGER,
         job_runner: AgentJobRunner | None = None,
+        health_runner: HealthProbeRunner | None = None,
     ) -> None:
         self.settings = settings
         self.client = client
@@ -37,6 +45,7 @@ class ForgeBoxAgentApp:
         self.sleep_fn = sleep_fn
         self.monotonic_fn = monotonic_fn
         self.logger = logger
+        self.started_monotonic = self.monotonic_fn()
         runtime_adapter = DockerComposeRuntimeAdapter(
             enabled=self.settings.forgebox_enable_docker_compose_runtime,
             runtime_dir=self.settings.forgebox_agent_runtime_dir,
@@ -58,9 +67,11 @@ class ForgeBoxAgentApp:
             ),
             logger=self.logger,
         )
+        self.health_runner = health_runner or LocalHealthProbeRunner(runtime_adapter=runtime_adapter)
         self.schedule = AgentLoopSchedule(
             heartbeat_interval_seconds=self.settings.forgebox_heartbeat_interval_seconds,
             metrics_interval_seconds=self.settings.forgebox_metrics_interval_seconds,
+            health_interval_seconds=self.settings.forgebox_health_interval_seconds,
             job_poll_interval_seconds=self.settings.forgebox_job_poll_interval_seconds,
         )
 
@@ -124,6 +135,48 @@ class ForgeBoxAgentApp:
         if job is not None:
             self.logger.info("Processed job %s of type %s", job.id, job.type)
 
+    def collect_health_snapshots(self, identity: AgentIdentity) -> list[HealthSnapshot]:
+        now = self.monotonic_fn()
+        agent_snapshot = self.health_runner.collect_agent_health(
+            AgentHealthCheckRequest(
+                agent_id=identity.agent_id,
+                agent_version=self.settings.forgebox_agent_version,
+                uptime_seconds=max(0, int(now - self.started_monotonic)),
+                heartbeat_age_seconds=(
+                    max(0, int(now - self.schedule.heartbeat.last_run_at))
+                    if self.schedule.heartbeat.last_run_at is not None
+                    else None
+                ),
+            )
+        )
+        deployment_targets = self.client.list_deployment_health_targets(identity)
+        snapshots = [agent_snapshot]
+        for target in deployment_targets:
+            snapshots.append(
+                self.health_runner.check_deployment_health(
+                    DeploymentHealthCheckRequest(
+                        deployment_id=target.deployment_id,
+                        deployment_name=target.deployment_name,
+                        runtime_deployment_id=target.runtime_deployment_id,
+                        template_id=target.template_id,
+                        probe_definition=target.probe_definition,
+                    )
+                )
+            )
+        return snapshots
+
+    def send_health_snapshots(self, identity: AgentIdentity) -> None:
+        snapshots = self.collect_health_snapshots(identity)
+        response = self.client.submit_health_snapshots(identity, snapshots)
+        evaluation = response.get("evaluation") if isinstance(response, dict) else None
+        total_results = evaluation.get("total_results") if isinstance(evaluation, dict) else "unknown"
+        self.logger.info(
+            "Health snapshots sent for agent %s (%s snapshots, evaluation_results=%s)",
+            identity.agent_id,
+            len(snapshots),
+            total_results,
+        )
+
     def run(self) -> None:
         identity: AgentIdentity | None = None
         host_info_attempted = False
@@ -139,6 +192,7 @@ class ForgeBoxAgentApp:
                 if not loop_activity_logged:
                     self.logger.info("Heartbeat loop active.")
                     self.logger.info("Metrics loop active.")
+                    self.logger.info("Health loop active.")
                     self.logger.info("Job polling active.")
                     loop_activity_logged = True
 
@@ -157,6 +211,14 @@ class ForgeBoxAgentApp:
                 if self.schedule.metrics.is_due(now):
                     self.send_metrics(identity)
                     self.schedule.metrics.mark_ran(now)
+
+                if self.schedule.health.is_due(now):
+                    try:
+                        self.send_health_snapshots(identity)
+                    except Exception as exc:
+                        self.logger.warning("Health snapshot submission failed: %s", exc)
+                    finally:
+                        self.schedule.health.mark_ran(now)
 
                 if self.schedule.job_poll.is_due(now):
                     self.poll_for_job(identity)

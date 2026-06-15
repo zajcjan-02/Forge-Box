@@ -278,6 +278,58 @@ def _assert_alert_rule_list(
     return _assert
 
 
+def _assert_health_evaluation_result(
+    *,
+    expected_total_rules: int | None = None,
+    expected_total_results: int | None = None,
+    expected_triggered_count: int | None = None,
+    expected_resolved_count: int | None = None,
+    expected_ok_count: int | None = None,
+    expected_skipped_count: int | None = None,
+    expected_cooldown_suppressed_count: int | None = None,
+    expected_rule_types: Sequence[str] | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        for key in (
+            "evaluated_at",
+            "total_rules",
+            "total_results",
+            "triggered_count",
+            "resolved_count",
+            "ok_count",
+            "skipped_count",
+            "cooldown_suppressed_count",
+            "results",
+        ):
+            assert key in body
+        assert isinstance(body["results"], list)
+        if expected_total_rules is not None:
+            assert body["total_rules"] == expected_total_rules
+        if expected_total_results is not None:
+            assert body["total_results"] == expected_total_results
+        if expected_triggered_count is not None:
+            assert body["triggered_count"] == expected_triggered_count
+        if expected_resolved_count is not None:
+            assert body["resolved_count"] == expected_resolved_count
+        if expected_ok_count is not None:
+            assert body["ok_count"] == expected_ok_count
+        if expected_skipped_count is not None:
+            assert body["skipped_count"] == expected_skipped_count
+        if expected_cooldown_suppressed_count is not None:
+            assert body["cooldown_suppressed_count"] == expected_cooldown_suppressed_count
+        if expected_rule_types is not None:
+            assert [item["rule_type"] for item in body["results"]] == list(expected_rule_types)
+        for item in body["results"]:
+            assert isinstance(item, dict)
+            for key in ("rule_id", "rule_type", "target_type", "target_id", "outcome", "message", "incident_id", "metadata"):
+                assert key in item
+            assert isinstance(item["metadata"], dict)
+
+    return _assert
+
+
 def _assert_incident_read(expected_status: str) -> ResponseAsserter:
     def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
         body = response.json()
@@ -321,6 +373,79 @@ def _assert_incident_event_list(
         assert all(isinstance(item, dict) for item in body)
         if expected_last_event_type is not None:
             assert body[-1]["event_type"] == expected_last_event_type
+
+    return _assert
+
+
+def _assert_agent_health_snapshot_submit(
+    *,
+    expected_snapshot_count: int,
+    expected_target_types: Sequence[str] | None = None,
+    expected_total_rules: int | None = None,
+    forbidden_fragments: Sequence[str] | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, __: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {"snapshots", "evaluation"}
+        assert isinstance(body["snapshots"], list)
+        assert len(body["snapshots"]) == expected_snapshot_count
+        if expected_target_types is not None:
+            assert [item["target_type"] for item in body["snapshots"]] == list(expected_target_types)
+        for snapshot in body["snapshots"]:
+            assert isinstance(snapshot, dict)
+            for key in ("id", "target_type", "target_id", "status", "observed_at", "created_at", "source", "metadata"):
+                assert key in snapshot
+            assert isinstance(snapshot["metadata"], dict)
+        evaluation = body["evaluation"]
+        assert isinstance(evaluation, dict)
+        for key in (
+            "evaluated_at",
+            "total_rules",
+            "total_results",
+            "triggered_count",
+            "resolved_count",
+            "ok_count",
+            "skipped_count",
+            "cooldown_suppressed_count",
+            "results",
+        ):
+            assert key in evaluation
+        assert isinstance(evaluation["results"], list)
+        if expected_total_rules is not None:
+            assert evaluation["total_rules"] == expected_total_rules
+        for fragment in forbidden_fragments or ():
+            assert fragment not in response.text
+
+    return _assert
+
+
+def _assert_agent_deployment_health_targets(
+    *,
+    exact_length: int | None = None,
+    min_length: int | None = None,
+    expected_names: Sequence[str] | None = None,
+    expected_names_meta_key: str | None = None,
+) -> ResponseAsserter:
+    def _assert(_: MatrixContext, response: Response, prepared: PreparedRequest) -> None:
+        body = response.json()
+        assert isinstance(body, dict)
+        assert set(body) == {"targets"}
+        assert isinstance(body["targets"], list)
+        if exact_length is not None:
+            assert len(body["targets"]) == exact_length
+        if min_length is not None:
+            assert len(body["targets"]) >= min_length
+        expected_names_value = expected_names
+        if expected_names_meta_key is not None:
+            expected_names_value = prepared.meta[expected_names_meta_key]
+        if expected_names_value is not None:
+            assert [item["deployment_name"] for item in body["targets"]] == list(expected_names_value)
+        for target in body["targets"]:
+            assert isinstance(target, dict)
+            for key in ("deployment_id", "deployment_name", "runtime_deployment_id", "template_id", "probe_definition"):
+                assert key in target
+            assert isinstance(target["probe_definition"], dict)
 
     return _assert
 
@@ -2368,6 +2493,100 @@ def _health_state_specs() -> list[EndpointSpec]:
             ],
         ),
         EndpointSpec(
+            method="POST",
+            path_template="/api/v1/alerts/evaluate",
+            cases=[
+                EndpointCase(
+                    "no_rules",
+                    "success",
+                    200,
+                    lambda ctx: _request("/api/v1/alerts/evaluate"),
+                    _assert_health_evaluation_result(
+                        expected_total_rules=0,
+                        expected_total_results=0,
+                        expected_triggered_count=0,
+                        expected_resolved_count=0,
+                        expected_ok_count=0,
+                        expected_skipped_count=0,
+                        expected_cooldown_suppressed_count=0,
+                    ),
+                ),
+                EndpointCase(
+                    "agent_stale_triggers_incident",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        agent_row := ctx.db_session.get(Agent, agent.id),
+                        setattr(agent_row, "last_seen_at", datetime(2020, 1, 1, tzinfo=UTC)),
+                        ctx.db_session.commit(),
+                        ctx.create_alert_rule_api(
+                            target_type="agent",
+                            target_id=agent.id,
+                            rule_type="agent_stale",
+                            threshold={"stale_after_seconds": 60},
+                        ),
+                        _request("/api/v1/alerts/evaluate"),
+                    )[5],
+                    _assert_health_evaluation_result(
+                        expected_total_rules=1,
+                        expected_total_results=1,
+                        expected_triggered_count=1,
+                        expected_resolved_count=0,
+                        expected_ok_count=0,
+                        expected_skipped_count=0,
+                        expected_cooldown_suppressed_count=0,
+                        expected_rule_types=["agent_stale"],
+                    ),
+                ),
+                EndpointCase(
+                    "deployment_not_running_triggers_incident",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.create_template_deployment(name=ctx.unique("health-deployment")),
+                        ctx.add_health_snapshot(
+                            target_type="deployment",
+                            target_id=prepared[1].id,
+                            status="unhealthy",
+                        ),
+                        ctx.create_alert_rule_api(
+                            target_type="deployment",
+                            target_id=prepared[1].id,
+                            rule_type="deployment_not_running",
+                            severity="critical",
+                            threshold={},
+                        ),
+                        _request("/api/v1/alerts/evaluate"),
+                    )[3],
+                    _assert_health_evaluation_result(
+                        expected_total_rules=1,
+                        expected_total_results=1,
+                        expected_triggered_count=1,
+                        expected_resolved_count=0,
+                        expected_ok_count=0,
+                        expected_skipped_count=0,
+                        expected_cooldown_suppressed_count=0,
+                        expected_rule_types=["deployment_not_running"],
+                    ),
+                ),
+                EndpointCase(
+                    "unexpected_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/alerts/evaluate", params={"unexpected": "1"}),
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "debug_query",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request("/api/v1/alerts/evaluate", params={"debug": "true"}),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
+        EndpointSpec(
             method="GET",
             path_template="/api/v1/alert-rules/{rule_id}",
             cases=[
@@ -3652,6 +3871,162 @@ def _agent_mutation_specs() -> list[EndpointSpec]:
                 ),
             ],
         ),
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/health-snapshots",
+            cases=[
+                EndpointCase(
+                    "agent_only",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/health-snapshots",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "snapshots": [
+                                    {
+                                        "target_type": "agent",
+                                        "target_id": str(agent.id),
+                                        "status": "healthy",
+                                        "summary": "Agent loop active",
+                                        "observed_at": "2026-06-11T11:00:00Z",
+                                        "metadata": {"plain": "ok"},
+                                    }
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_health_snapshot_submit(
+                        expected_snapshot_count=1,
+                        expected_target_types=["agent"],
+                        expected_total_rules=0,
+                    ),
+                ),
+                EndpointCase(
+                    "agent_and_managed_deployment",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        prepared := ctx.create_template_deployment(name=ctx.unique("health-managed")),
+                        _request(
+                            "/api/v1/agents/health-snapshots",
+                            json={
+                                "agent_id": str(prepared[0].id),
+                                "agent_token": prepared[0].token,
+                                "snapshots": [
+                                    {
+                                        "target_type": "agent",
+                                        "target_id": str(prepared[0].id),
+                                        "status": "healthy",
+                                        "summary": "Agent loop active",
+                                        "observed_at": "2026-06-11T11:00:00Z",
+                                        "metadata": {"plain": "ok"},
+                                    },
+                                    {
+                                        "target_type": "deployment",
+                                        "target_id": str(prepared[1].id),
+                                        "status": "healthy",
+                                        "summary": "Deployment is running",
+                                        "observed_at": "2026-06-11T11:00:01Z",
+                                        "metadata": {"runtime_status": "running"},
+                                    },
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_health_snapshot_submit(
+                        expected_snapshot_count=2,
+                        expected_target_types=["agent", "deployment"],
+                        expected_total_rules=0,
+                    ),
+                ),
+                EndpointCase(
+                    "metadata_redacted",
+                    "success",
+                    201,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/health-snapshots",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "snapshots": [
+                                    {
+                                        "target_type": "agent",
+                                        "target_id": str(agent.id),
+                                        "status": "degraded",
+                                        "summary": "Docker is unavailable",
+                                        "observed_at": "2026-06-11T11:00:02Z",
+                                        "metadata": {
+                                            "plain": "ok",
+                                            "api_key": "should-not-leak",
+                                            "join_token": "fb_join_matrix_secret",
+                                        },
+                                    }
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_agent_health_snapshot_submit(
+                        expected_snapshot_count=1,
+                        expected_target_types=["agent"],
+                        expected_total_rules=0,
+                        forbidden_fragments=["should-not-leak", "fb_join_matrix_secret"],
+                    ),
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/health-snapshots",
+                            json={
+                                "agent_id": str(agent.id),
+                                "snapshots": [
+                                    {
+                                        "target_type": "agent",
+                                        "target_id": str(agent.id),
+                                        "status": "healthy",
+                                        "summary": "Agent loop active",
+                                    }
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_target_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/health-snapshots",
+                            json={
+                                "agent_id": str(agent.id),
+                                "agent_token": agent.token,
+                                "snapshots": [
+                                    {
+                                        "target_type": "agent",
+                                        "target_id": "not-a-uuid",
+                                        "status": "healthy",
+                                        "summary": "Agent loop active",
+                                    }
+                                ],
+                            },
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+            ],
+        ),
     ]
 
 
@@ -4677,6 +5052,81 @@ def _audit_event_specs() -> list[EndpointSpec]:
 
 def _agent_deployment_specs() -> list[EndpointSpec]:
     return [
+        EndpointSpec(
+            method="POST",
+            path_template="/api/v1/agents/deployments/health-targets",
+            cases=[
+                EndpointCase(
+                    "empty_targets",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/deployments/health-targets",
+                            json={"agent_id": str(agent.id), "agent_token": agent.token},
+                        ),
+                    )[1],
+                    _assert_agent_deployment_health_targets(exact_length=0),
+                ),
+                EndpointCase(
+                    "single_managed_deployment",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.create_template_deployment(name=ctx.unique("health-target")),
+                        _request(
+                            "/api/v1/agents/deployments/health-targets",
+                            json={"agent_id": str(prepared[0].id), "agent_token": prepared[0].token},
+                            meta={"expected_names": [prepared[1].name]},
+                        ),
+                    )[1],
+                    _assert_agent_deployment_health_targets(
+                        exact_length=1,
+                        expected_names_meta_key="expected_names",
+                    ),
+                ),
+                EndpointCase(
+                    "removed_deployment_excluded",
+                    "success",
+                    200,
+                    lambda ctx: (
+                        prepared := ctx.create_template_deployment(
+                            status="removed",
+                            name=ctx.unique("removed-health-target"),
+                        ),
+                        _request(
+                            "/api/v1/agents/deployments/health-targets",
+                            json={"agent_id": str(prepared[0].id), "agent_token": prepared[0].token},
+                        ),
+                    )[1],
+                    _assert_agent_deployment_health_targets(exact_length=0),
+                ),
+                EndpointCase(
+                    "missing_agent_token",
+                    "bad_request",
+                    400,
+                    lambda ctx: (
+                        agent := ctx.create_agent_direct(),
+                        _request(
+                            "/api/v1/agents/deployments/health-targets",
+                            json={"agent_id": str(agent.id)},
+                        ),
+                    )[1],
+                    _assert_bad_request,
+                ),
+                EndpointCase(
+                    "invalid_agent_id",
+                    "bad_request",
+                    400,
+                    lambda ctx: _request(
+                        "/api/v1/agents/deployments/health-targets",
+                        json={"agent_id": "not-a-uuid", "agent_token": "fb_agent_invalid"},
+                    ),
+                    _assert_bad_request,
+                ),
+            ],
+        ),
         EndpointSpec(
             method="POST",
             path_template="/api/v1/agents/deployments/{deployment_id}/execution-context",
@@ -9196,6 +9646,29 @@ def test_every_gateway_endpoint_has_three_success_and_two_bad_request_cases() ->
         bad_request_count = sum(case.kind == "bad_request" for case in spec.cases)
         assert success_count == 3, f"{spec.method} {spec.path_template} must have 3 success cases"
         assert bad_request_count == 2, f"{spec.method} {spec.path_template} must have 2 bad_request cases"
+
+
+def test_stage16_ui_backing_endpoints_are_explicitly_covered() -> None:
+    declared_routes = {(spec.method, spec.path_template) for spec in ENDPOINT_SPECS}
+    expected_routes = {
+        ("GET", "/api/v1/health/snapshots"),
+        ("GET", "/api/v1/health/targets/{target_type}/{target_id}/latest"),
+        ("GET", "/api/v1/alert-rules"),
+        ("POST", "/api/v1/alert-rules"),
+        ("GET", "/api/v1/alert-rules/{rule_id}"),
+        ("PATCH", "/api/v1/alert-rules/{rule_id}"),
+        ("DELETE", "/api/v1/alert-rules/{rule_id}"),
+        ("POST", "/api/v1/alerts/evaluate"),
+        ("GET", "/api/v1/incidents"),
+        ("GET", "/api/v1/incidents/{incident_id}"),
+        ("GET", "/api/v1/incidents/{incident_id}/events"),
+        ("POST", "/api/v1/incidents/{incident_id}/acknowledge"),
+        ("POST", "/api/v1/incidents/{incident_id}/resolve"),
+        ("POST", "/api/v1/incidents/{incident_id}/close"),
+        ("POST", "/api/v1/agents/health-snapshots"),
+    }
+
+    assert expected_routes <= declared_routes
 
 
 @pytest.mark.parametrize(

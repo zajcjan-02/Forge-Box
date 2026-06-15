@@ -553,3 +553,151 @@ export type GatewayHealthRecord = {
   status: string;
   detail: string | null;
 };
+
+export type HealthStatusValue =
+  | "healthy"
+  | "degraded"
+  | "unhealthy"
+  | "stale"
+  | "check_failed"
+  | "unknown";
+
+export type HealthTargetTypeValue =
+  | "node"
+  | "agent"
+  | "deployment"
+  | "backup_run"
+  | "restore_run"
+  | "gateway_route";
+
+export type HealthSourceValue = "agent" | "system" | "deployment" | "unknown";
+
+export type HealthSnapshotRecord = {
+  id: string;
+  target_type: HealthTargetTypeValue;
+  target_id: string;
+  status: HealthStatusValue | string;
+  summary: string | null;
+  observed_at: string;
+  created_at: string;
+  source: HealthSourceValue | string;
+  metadata: Record<string, unknown>;
+};
+
+export type AlertRuleSeverityValue = "info" | "warning" | "error" | "critical";
+
+export type AlertRuleTypeValue =
+  | "agent_stale"
+  | "deployment_not_running"
+  | "job_failed"
+  | "backup_failed"
+  | "restore_failed"
+  | "node_cpu_high"
+  | "node_memory_high"
+  | "node_disk_high";
+
+export type AlertRuleRecord = {
+  id: string;
+  name: string;
+  rule_type: AlertRuleTypeValue | string;
+  severity: AlertRuleSeverityValue | string;
+  target_type: HealthTargetTypeValue | string;
+  target_id: string | null;
+  enabled: boolean;
+  threshold: Record<string, unknown>;
+  cooldown_seconds: number;
+  created_by_user_id: string | null;
+  created_at: string;
+  updated_at: string;
+  metadata: Record<string, unknown>;
+};
+
+export type IncidentStatusValue =
+  | "open"
+  | "acknowledged"
+  | "resolved"
+  | "closed"
+  | "muted";
+
+export type IncidentRecord = {
+  id: string;
+  rule_id: string | null;
+  target_type: HealthTargetTypeValue | string;
+  target_id: string;
+  severity: AlertRuleSeverityValue | string;
+  status: IncidentStatusValue | string;
+  title: string;
+  summary: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  metadata: Record<string, unknown>;
+};
+
+export type IncidentEventRecord = {
+  id: string;
+  incident_id: string;
+  event_type: string;
+  level: AuditSeverityValue | string;
+  message: string;
+  actor_type: AuditActorTypeValue | string;
+  actor_id: string | null;
+  created_at: string;
+  metadata: Record<string, unknown>;
+};
+
+export type HealthSnapshotFilters = {
+  targetType?: string;
+  targetId?: string;
+  status?: string;
+  source?: string;
+  limit?: number;
+};
+
+export type AlertRuleFilters = {
+  targetType?: string;
+  targetId?: string;
+  enabled?: boolean;
+  severity?: string;
+  ruleType?: string;
+  limit?: number;
+};
+
+export type IncidentFilters = {
+  ruleId?: string;
+  targetType?: string;
+  targetId?: string;
+  status?: string;
+  severity?: string;
+  limit?: number;
+};
+
+export type IncidentActionInput = {
+  message?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type AlertRuleCreateInput = {
+  name: string;
+  rule_type: string;
+  severity: string;
+  target_type: string;
+  target_id?: string | null;
+  enabled?: boolean;
+  threshold?: Record<string, unknown>;
+  cooldown_seconds?: number;
+  metadata?: Record<string, unknown>;
+};
+
+export type AlertRuleUpdateInput = {
+  name?: string;
+  severity?: string;
+  enabled?: boolean;
+  threshold?: Record<string, unknown>;
+  cooldown_seconds?: number;
+  metadata?: Record<string, unknown>;
+};

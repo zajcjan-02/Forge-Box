@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { BackupJobActionButton } from "../../../components/backup-job-action-button";
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import { RestoreAsNewForm } from "../../../components/restore-as-new-form";
 import { StatusBadge } from "../../../components/status/StatusBadge";
@@ -14,6 +15,7 @@ import {
   getBackupRun,
   getBackupRunEvents,
   getDeployment,
+  getIncidents,
   getJob,
 } from "../../../lib/api";
 import { buildActivityHref } from "../../../lib/audit";
@@ -63,13 +65,14 @@ export default async function BackupRunDetailPage({ params }: BackupRunDetailPag
   }
 
   const lastVerificationJobId = readMetadataString(run.metadata, "last_verification_job_id");
-  const [events, policy, deployment, linkedJob, lastVerificationJob, agents] = await Promise.all([
+  const [events, policy, deployment, linkedJob, lastVerificationJob, agents, incidentsResult] = await Promise.all([
     getBackupRunEvents(id),
     getBackupPolicy(run.policy_id),
     getDeployment(run.deployment_id),
     run.job_id ? getJob(run.job_id) : Promise.resolve(null),
     lastVerificationJobId ? getJob(lastVerificationJobId) : Promise.resolve(null),
     getAgents(),
+    getIncidents({ targetType: "backup_run", targetId: id, limit: 5 }),
   ]);
   const canVerify =
     run.artifact_path !== null &&
@@ -243,6 +246,14 @@ export default async function BackupRunDetailPage({ params }: BackupRunDetailPag
       <Card title="Metadata" description="Stored run metadata, including backup and verification summaries.">
         <JsonBlock value={run.metadata} />
       </Card>
+      <IncidentSummaryCard
+        title="Related Incidents"
+        description="Incidents scoped to this backup run."
+        incidents={incidentsResult.data ?? []}
+        error={incidentsResult.error}
+        emptyTitle="No backup-run incidents."
+        emptyDescription="Backup failure incidents will appear here when the latest backup run matches an enabled rule."
+      />
       <Card title="Events" description="Backup run events in chronological order.">
         {events.length === 0 ? (
           <EmptyState title="No backup events recorded." description="Backup events will appear here after queueing or agent activity." />

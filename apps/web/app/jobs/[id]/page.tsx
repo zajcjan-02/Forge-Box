@@ -1,11 +1,12 @@
 import Link from "next/link";
 
+import { IncidentSummaryCard } from "../../../components/health/IncidentSummaryCard";
 import { PageHeader } from "../../../components/layout/PageHeader";
 import { StatusBadge } from "../../../components/status/StatusBadge";
 import { Card } from "../../../components/ui/Card";
 import { ErrorState } from "../../../components/ui/ErrorState";
 import { JsonBlock } from "../../../components/ui/JsonBlock";
-import { getJob, getJobLogs } from "../../../lib/api";
+import { getIncidents, getJob, getJobLogs } from "../../../lib/api";
 import { buildActivityHref } from "../../../lib/audit";
 import { sanitizeTextForDisplay } from "../../../lib/safe-display";
 
@@ -31,7 +32,14 @@ export default async function JobDetailPage({ params }: JobDetailPageProps) {
     );
   }
 
-  const logs = await getJobLogs(id);
+  const [logs, incidentsResult] = await Promise.all([
+    getJobLogs(id),
+    getIncidents({
+      targetType: job.deployment_id ? "deployment" : "agent",
+      targetId: job.deployment_id ?? job.agent_id,
+      limit: 5,
+    }),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -152,6 +160,18 @@ export default async function JobDetailPage({ params }: JobDetailPageProps) {
           )}
         </Card>
       </div>
+      <IncidentSummaryCard
+        title="Related Operational Incidents"
+        description={
+          job.deployment_id
+            ? "Incidents scoped to the deployment linked from this job."
+            : "Incidents scoped to the agent that executed this job."
+        }
+        incidents={incidentsResult.data ?? []}
+        error={incidentsResult.error}
+        emptyTitle="No related incidents."
+        emptyDescription="Related incidents will appear here when the linked deployment or agent has active or recent incident history."
+      />
     </div>
   );
 }

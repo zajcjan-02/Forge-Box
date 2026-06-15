@@ -17,6 +17,7 @@ from app.schemas.agent import (
     AgentRegisterResponse,
 )
 from app.schemas.deployment import LatestRuntimeCapabilitiesRead, RuntimeCapabilitiesRead
+from app.schemas.health import AgentHealthSnapshotSubmitRequest, AgentHealthSnapshotSubmitResponse, HealthSnapshotRead
 from app.schemas.node import NodeHostInfoRead, NodeMetricSnapshotRead
 from app.services.agents import (
     AgentAuthenticationError,
@@ -30,6 +31,7 @@ from app.services.agents import (
 )
 from app.services.deployment_rules import sanitize_deployment_metadata
 from app.services.deployments import get_latest_runtime_capabilities_job
+from app.services.health_service import ingest_agent_health_snapshots
 from app.services.node_host_info import HostInfoData, submit_agent_host_info
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -124,6 +126,27 @@ def submit_registered_agent_host_info(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except AgentAuthenticationError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+
+@router.post("/health-snapshots", response_model=AgentHealthSnapshotSubmitResponse, status_code=status.HTTP_201_CREATED)
+def submit_registered_agent_health_snapshots(
+    payload: AgentHealthSnapshotSubmitRequest,
+    db: Annotated[Session, Depends(get_db_session)],
+) -> AgentHealthSnapshotSubmitResponse:
+    try:
+        snapshots, evaluation = ingest_agent_health_snapshots(
+            db,
+            agent_id=payload.agent_id,
+            agent_token=payload.agent_token,
+            snapshots=[snapshot.model_dump(mode="python") for snapshot in payload.snapshots],
+        )
+    except Exception as exc:
+        raise_job_api_error(exc)
+
+    return AgentHealthSnapshotSubmitResponse(
+        snapshots=[HealthSnapshotRead.model_validate(snapshot) for snapshot in snapshots],
+        evaluation=evaluation.to_payload(),
+    )
 
 
 @router.get("", response_model=list[AgentRead])

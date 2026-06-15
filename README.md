@@ -1,12 +1,12 @@
 # ForgeBox
 
-ForgeBox is currently at **Stage 16B: Backend Health State, Alert Rules, and Incidents**.
+ForgeBox is currently at **Stage 16E: Health Dashboard, Incidents, and Alert Rules UI**.
 
 The repository now provides:
 
 - a FastAPI control plane with auth, authorization, audit events, secrets, deployments, gateway routes, backups, restore flows, health snapshots, alert rules, and incidents
-- a simulated Python agent with allowlisted runtime, backup, restore, audit reporting behavior, and health contract scaffolding
-- a Next.js operator UI for templates, secrets, nodes, agents, jobs, deployments, gateway routes, backups, restores, and activity
+- a simulated Python agent with allowlisted runtime, backup, restore, audit reporting behavior, and managed deployment health reporting
+- a Next.js operator UI for health, incidents, alert rules, templates, secrets, nodes, agents, jobs, deployments, gateway routes, backups, restores, and activity
 - PostgreSQL with additive Alembic migrations
 - Docker Compose startup from the repository root
 
@@ -65,7 +65,7 @@ infra/    Compose-related project files
 
 ## Docs
 
-- Stage notes live under `docs/stage0.md` through `docs/stage16b.md`.
+- Stage notes live under `docs/stage0.md` through `docs/stage16e.md`.
 - Security contracts live under `docs/security/`.
 - Recorded issue writeups live under `docs/issues/`.
 

@@ -17,6 +17,30 @@ vi.mock("../lib/api", () => ({
   getDeployment: apiMocks.getDeployment,
   getJob: apiMocks.getJob,
   getAgents: apiMocks.getAgents,
+  getIncidents: vi.fn(async () => ({
+    data: [
+      {
+        id: "incident-1",
+        rule_id: "rule-1",
+        target_type: "backup_run",
+        target_id: "run-1",
+        severity: "error",
+        status: "open",
+        title: "Backup failed: whoami-demo-run-1.tar.gz",
+        summary: "Latest backup run ended in failure.",
+        first_seen_at: "2026-05-29T09:02:00Z",
+        last_seen_at: "2026-05-29T09:03:00Z",
+        acknowledged_at: null,
+        resolved_at: null,
+        closed_at: null,
+        created_at: "2026-05-29T09:02:00Z",
+        updated_at: "2026-05-29T09:03:00Z",
+        metadata: {},
+      },
+    ],
+    error: null,
+    status: 200,
+  })),
   getNodes: vi.fn(async () => []),
   getNode: vi.fn(async () => null),
   getAgent: vi.fn(async () => null),
@@ -184,6 +208,8 @@ describe("BackupRunDetailPage", () => {
     expect(screen.getByLabelText("New deployment name")).toHaveValue("whoami-demo-restored");
     expect(screen.getByText("Artifact verified for [redacted-token]")).toBeInTheDocument();
     expect(screen.getByText("4.0 KB")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Related Incidents" })).toBeInTheDocument();
+    expect(screen.getByText("Backup failed: whoami-demo-run-1.tar.gz")).toBeInTheDocument();
     expect(screen.getAllByText(/redacted-key/i).length).toBeGreaterThan(0);
     expect(screen.queryByText("fb_agent_secret")).not.toBeInTheDocument();
     expect(screen.queryByText("fb_join_secret")).not.toBeInTheDocument();
